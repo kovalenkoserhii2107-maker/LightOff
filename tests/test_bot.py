@@ -171,9 +171,3 @@ def test_dial_render():
     for slots in ("0" * 48, "1" * 48, hours_to_slots(hours(off=(1, 24), second=(12,)))):
         assert render_dial(date(2026, 12, 11), "Черга 3.1", slots, "11.12, 08:15", "Одещина")[:4] == b"\x89PNG"
 
-
-def test_clocks_render():
-    from lightoff.render_clocks import render_clocks
-
-    for slots in ("0" * 48, "1" * 48, hours_to_slots(hours(off=(1, 24), second=(12,)))):
-        assert render_clocks(date(2026, 12, 11), "Черга 3.1", slots, "11.12, 08:15")[:4] == b"\x89PNG"
