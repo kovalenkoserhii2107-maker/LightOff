@@ -28,6 +28,22 @@ CREATE TABLE IF NOT EXISTS regions_state (
     content_hash TEXT,
     checked_at   INTEGER
 );
+CREATE TABLE IF NOT EXISTS users (
+    chat_id    INTEGER PRIMARY KEY,
+    kind       TEXT,             -- private / group / supergroup / channel
+    username   TEXT,
+    name       TEXT,             -- ім'я та прізвище або назва групи
+    first_seen INTEGER NOT NULL,
+    last_seen  INTEGER NOT NULL,
+    blocked    INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS admins (
+    user_id INTEGER PRIMARY KEY
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
 CREATE TABLE IF NOT EXISTS photo_cache (
     key     TEXT PRIMARY KEY,
     file_id TEXT NOT NULL
@@ -40,6 +56,11 @@ class Storage:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
+        # підписники, що з'явилися до появи таблиці users
+        self.db.execute(
+            "INSERT OR IGNORE INTO users(chat_id, first_seen, last_seen) "
+            "SELECT chat_id, MIN(created_at), MAX(created_at) FROM subscriptions GROUP BY chat_id"
+        )
         self.db.commit()
 
     # ------------------------------------------------------------ підписки
@@ -73,10 +94,86 @@ class Storage:
         ).fetchall()
         return [r[0] for r in rows]
 
-    def stats(self) -> tuple[int, int]:
-        users = self.db.execute("SELECT COUNT(DISTINCT chat_id) FROM subscriptions").fetchone()[0]
-        subs = self.db.execute("SELECT COUNT(*) FROM subscriptions").fetchone()[0]
-        return users, subs
+    def all_subscriptions(self) -> list[tuple[int, str, str]]:
+        return self.db.execute(
+            "SELECT s.chat_id, s.region, s.grp FROM subscriptions s "
+            "LEFT JOIN users u ON u.chat_id = s.chat_id WHERE COALESCE(u.blocked, 0) = 0 "
+            "ORDER BY s.chat_id, s.created_at"
+        ).fetchall()
+
+    # ------------------------------------------------------------ користувачі
+    def touch_user(self, chat_id: int, kind: str | None, username: str | None, name: str | None) -> None:
+        now = int(time.time())
+        self.db.execute(
+            "INSERT INTO users(chat_id, kind, username, name, first_seen, last_seen, blocked) "
+            "VALUES (?,?,?,?,?,?,0) ON CONFLICT(chat_id) DO UPDATE SET "
+            "kind=COALESCE(excluded.kind, kind), username=excluded.username, "
+            "name=COALESCE(excluded.name, name), last_seen=excluded.last_seen, blocked=0",
+            (chat_id, kind, username, name, now, now),
+        )
+        self.db.commit()
+
+    def update_user_info(self, chat_id: int, kind: str | None, username: str | None, name: str | None) -> None:
+        self.db.execute(
+            "UPDATE users SET kind=COALESCE(?, kind), username=COALESCE(?, username), name=COALESCE(?, name) "
+            "WHERE chat_id=?",
+            (kind, username, name, chat_id),
+        )
+        self.db.commit()
+
+    def mark_blocked(self, chat_id: int) -> None:
+        self.db.execute("UPDATE users SET blocked=1 WHERE chat_id=?", (chat_id,))
+        self.db.execute("DELETE FROM subscriptions WHERE chat_id=?", (chat_id,))
+        self.db.commit()
+
+    def users_without_info(self) -> list[int]:
+        return [r[0] for r in self.db.execute("SELECT chat_id FROM users WHERE name IS NULL AND blocked=0")]
+
+    def active_user_ids(self) -> list[int]:
+        return [r[0] for r in self.db.execute("SELECT chat_id FROM users WHERE blocked=0")]
+
+    def users_list(self, limit: int = 40) -> list[tuple]:
+        return self.db.execute(
+            "SELECT u.chat_id, u.kind, u.username, u.name, u.first_seen, u.last_seen, u.blocked, "
+            "GROUP_CONCAT(s.region || ':' || s.grp, ', ') "
+            "FROM users u LEFT JOIN subscriptions s ON s.chat_id = u.chat_id "
+            "GROUP BY u.chat_id ORDER BY u.last_seen DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
+    def stats(self) -> dict:
+        now = int(time.time())
+        q = lambda sql, *a: self.db.execute(sql, a).fetchone()[0]  # noqa: E731
+        return {
+            "users": q("SELECT COUNT(*) FROM users"),
+            "active": q("SELECT COUNT(*) FROM users WHERE blocked=0"),
+            "blocked": q("SELECT COUNT(*) FROM users WHERE blocked=1"),
+            "groups": q("SELECT COUNT(*) FROM users WHERE kind IN ('group','supergroup','channel')"),
+            "subscribed": q("SELECT COUNT(DISTINCT chat_id) FROM subscriptions"),
+            "subscriptions": q("SELECT COUNT(*) FROM subscriptions"),
+            "new_day": q("SELECT COUNT(*) FROM users WHERE first_seen >= ?", now - 86400),
+            "new_week": q("SELECT COUNT(*) FROM users WHERE first_seen >= ?", now - 7 * 86400),
+            "seen_day": q("SELECT COUNT(*) FROM users WHERE last_seen >= ?", now - 86400),
+            "by_queue": self.db.execute(
+                "SELECT region, grp, COUNT(*) c FROM subscriptions GROUP BY region, grp ORDER BY c DESC LIMIT 15"
+            ).fetchall(),
+        }
+
+    # ------------------------------------------------------------ адміни / службові
+    def is_admin(self, user_id: int) -> bool:
+        return self.db.execute("SELECT 1 FROM admins WHERE user_id=?", (user_id,)).fetchone() is not None
+
+    def add_admin(self, user_id: int) -> None:
+        self.db.execute("INSERT OR IGNORE INTO admins(user_id) VALUES (?)", (user_id,))
+        self.db.commit()
+
+    def get_meta(self, key: str) -> str | None:
+        row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)", (key, value))
+        self.db.commit()
 
     # ------------------------------------------------------------ графіки
     def region_initialized(self, region: str) -> bool:

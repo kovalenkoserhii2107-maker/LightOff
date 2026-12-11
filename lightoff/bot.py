@@ -6,6 +6,7 @@ import hashlib
 import logging
 import re
 import time
+from html import escape
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -27,7 +28,7 @@ from aiogram.types import (
 )
 
 from .config import REGION_NAMES, Config
-from .messages import CHANGED, CURRENT, HELP, NEW, WELCOME, schedule_text
+from .messages import ADMIN_HELP, CHANGED, CURRENT, HELP, NEW, WELCOME, schedule_text
 from .render import render_schedule
 from .render_dial import render_dial
 from .schedule import RegionData, parse_payload, short_update
@@ -44,6 +45,17 @@ MAIN_KB = ReplyKeyboardMarkup(
     resize_keyboard=True,
     is_persistent=True,
 )
+
+
+def _chat_info(chat) -> tuple[str | None, str | None, str | None]:
+    """(тип, username, ім'я) для приватного чату або групи."""
+    kind = getattr(chat, "type", None)
+    kind = getattr(kind, "value", kind)
+    if kind == "private":
+        name = " ".join(x for x in (chat.first_name, chat.last_name) if x) or None
+    else:
+        name = getattr(chat, "title", None)
+    return kind, getattr(chat, "username", None), name
 
 
 @dataclass
@@ -133,10 +145,15 @@ class LightOffBot:
         self.storage.prune(self.now().date() - timedelta(days=2))
 
     async def checker_loop(self) -> None:
+        first = True
         while True:
             started = time.monotonic()
             try:
                 await self.check_all()
+                if first:
+                    first = False
+                    await self.startup_broadcast()
+                    await self.fill_user_info()
             except Exception:  # noqa: BLE001
                 log.exception("Помилка в циклі перевірки")
             await asyncio.sleep(max(5.0, self.cfg.check_interval - (time.monotonic() - started)))
@@ -163,12 +180,12 @@ class LightOffBot:
             except TelegramRetryAfter as exc:
                 await asyncio.sleep(exc.retry_after + 1)
             except TelegramForbiddenError:
-                log.info("Чат %s заблокував бота — видаляю підписки", chat_id)
-                self.storage.unsubscribe(chat_id)
+                log.info("Чат заблокував бота — позначаю і видаляю підписки")
+                self.storage.mark_blocked(chat_id)
                 return None
             except TelegramBadRequest as exc:
                 if "chat not found" in str(exc).lower():
-                    self.storage.unsubscribe(chat_id)
+                    self.storage.mark_blocked(chat_id)
                 else:
                     log.warning("Помилка відправки в %s: %s", chat_id, exc)
                 return None
@@ -211,7 +228,8 @@ class LightOffBot:
     async def send_current(self, chat_id: int, region: str, group: str) -> bool:
         data = await self.get_data(region)
         if data is None:
-            await self.bot.send_message(chat_id, "😔 Не вдалося отримати дані з сайту ДТЕК. Спробуйте трохи пізніше.")
+            await self._call(chat_id, lambda: self.bot.send_message(
+                chat_id, "😔 Не вдалося отримати дані з сайту ДТЕК. Спробуйте трохи пізніше."))
             return False
         today = self.now().date()
         sent = False
@@ -221,12 +239,63 @@ class LightOffBot:
             await self.send_schedule(chat_id, region, group, day, data.days[day][group], data.updated, kind=CURRENT)
             sent = True
         if not sent:
-            await self.bot.send_message(
-                chat_id,
-                f"ℹ️ Для {self.region_name(region)} · {data.group_name(group)} графіка поки немає. "
-                "Щойно він з’явиться — я надішлю.",
-            )
+            text = (f"ℹ️ Для {self.region_name(region)} · {data.group_name(group)} графіка поки немає. "
+                    "Щойно він з’явиться — я надішлю.")
+            await self._call(chat_id, lambda: self.bot.send_message(chat_id, text))
         return sent
+
+    # ============================================================ розсилки
+    async def broadcast_current(self, intro: str | None = None) -> int:
+        """Надіслати кожному підписнику актуальний графік його черг. Повертає кількість чатів."""
+        by_chat: dict[int, list[tuple[str, str]]] = {}
+        for chat_id, region, group in self.storage.all_subscriptions():
+            by_chat.setdefault(chat_id, []).append((region, group))
+        for chat_id, subs in by_chat.items():
+            if intro:
+                if await self._call(chat_id, lambda: self.bot.send_message(chat_id, intro)) is None:
+                    continue
+            for region, group in subs:
+                await self.send_current(chat_id, region, group)
+                await asyncio.sleep(0.1)
+        return len(by_chat)
+
+    async def broadcast_text(self, text: str) -> tuple[int, int]:
+        ok = 0
+        ids = self.storage.active_user_ids()
+        for chat_id in ids:
+            if await self._call(chat_id, lambda: self.bot.send_message(chat_id, text, reply_markup=MAIN_KB)):
+                ok += 1
+            await asyncio.sleep(0.07)
+        return ok, len(ids)
+
+    async def startup_broadcast(self) -> None:
+        """Разова розсилка після оновлення (BROADCAST_TAG змінився) — не повторюється."""
+        tag = self.cfg.broadcast_tag
+        if not tag or self.storage.get_meta("broadcast_tag") == tag:
+            return
+        self.storage.set_meta("broadcast_tag", tag)  # спершу позначаємо, щоб не надіслати двічі
+        n = await self.broadcast_current(self.cfg.broadcast_text or None)
+        log.info("Розсилка «%s»: %d чатів", tag, n)
+
+    async def fill_user_info(self) -> None:
+        """Підтягнути імена користувачів, про яких ще нічого не відомо (старі підписники)."""
+        for chat_id in self.storage.users_without_info():
+            try:
+                chat = await self.bot.get_chat(chat_id)
+            except TelegramRetryAfter as exc:
+                await asyncio.sleep(exc.retry_after + 1)
+                continue
+            except TelegramForbiddenError:
+                self.storage.mark_blocked(chat_id)
+                continue
+            except Exception:  # noqa: BLE001
+                continue
+            kind, username, name = _chat_info(chat)
+            self.storage.update_user_info(chat_id, kind, username, name)
+            await asyncio.sleep(0.1)
+
+    def is_admin(self, user_id: int | None) -> bool:
+        return user_id is not None and (user_id in self.cfg.admin_ids or self.storage.is_admin(user_id))
 
     # ============================================================ клавіатури
     def regions_kb(self) -> InlineKeyboardMarkup:
@@ -295,6 +364,18 @@ class LightOffBot:
     def _register(self) -> None:
         dp = self.dp
 
+        async def track_user(handler, event, data):
+            chat = event.message.chat if isinstance(event, CallbackQuery) and event.message else getattr(event, "chat", None)
+            if chat is not None:
+                try:
+                    self.storage.touch_user(chat.id, *_chat_info(chat))
+                except Exception:  # noqa: BLE001
+                    log.exception("Не вдалося записати користувача")
+            return await handler(event, data)
+
+        dp.message.outer_middleware(track_user)
+        dp.callback_query.outer_middleware(track_user)
+
         @dp.message(CommandStart())
         @dp.message(F.text == BTN_ADD)
         async def start(message: Message) -> None:
@@ -330,11 +411,79 @@ class LightOffBot:
                 reply_markup=MAIN_KB,
             )
 
+        @dp.message(Command("admin"))
+        async def admin(message: Message) -> None:
+            code = (message.text or "").split(maxsplit=1)[1:] or [""]
+            if message.from_user and code[0].strip() == self.cfg.bot_token[-8:]:
+                self.storage.add_admin(message.from_user.id)
+                try:
+                    await message.delete()  # прибрати код із чату
+                except Exception:  # noqa: BLE001
+                    pass
+                await message.answer("🔑 Ви адміністратор бота.\n\n" + ADMIN_HELP)
+
         @dp.message(Command("stats"))
         async def stats(message: Message) -> None:
-            if message.from_user and message.from_user.id in self.cfg.admin_ids:
-                users, subs = self.storage.stats()
-                await message.answer(f"👥 Чатів: {users}\n🔔 Підписок: {subs}")
+            if not self.is_admin(message.from_user and message.from_user.id):
+                return
+            st = self.storage.stats()
+            lines = [
+                "<b>📊 Статистика</b>",
+                f"👥 Користувачів усього: <b>{st['users']}</b> (груп: {st['groups']})",
+                f"✅ Активних: <b>{st['active']}</b> · 🚫 заблокували: {st['blocked']}",
+                f"🔔 З підпискою: <b>{st['subscribed']}</b> (підписок: {st['subscriptions']})",
+                f"🆕 Нових за добу: {st['new_day']} · за тиждень: {st['new_week']}",
+                f"👀 Заходили за добу: {st['seen_day']}",
+            ]
+            if st["by_queue"]:
+                lines += ["", "<b>Популярні черги:</b>"]
+                for region, group, c in st["by_queue"]:
+                    data = self.cache.get(region)
+                    name = data.group_name(group) if data else group
+                    lines.append(f"• {self.region_name(region)} · {name} — {c}")
+            await message.answer("\n".join(lines))
+
+        @dp.message(Command("users"))
+        async def users(message: Message) -> None:
+            if not self.is_admin(message.from_user and message.from_user.id):
+                return
+            rows = self.storage.users_list(40)
+            lines = [f"<b>👥 Користувачі</b> (останні {len(rows)}, за останнім візитом):"]
+            for chat_id, kind, username, name, first_seen, last_seen, blocked, subs in rows:
+                who = escape(name or "без імені")
+                if username:
+                    who += f" @{escape(username)}"
+                if kind and kind != "private":
+                    who += " 👥"
+                queues = ", ".join(
+                    f"{self.region_name(r)} {g.replace('GPV', '')}"
+                    for r, g in (x.split(":", 1) for x in subs.split(", "))
+                ) if subs else "без підписки"
+                seen = datetime.fromtimestamp(last_seen, self.cfg.tz).strftime("%d.%m %H:%M")
+                lines.append(f"{'🚫' if blocked else '•'} {who} — {escape(queues)} · {seen}")
+            text = "\n".join(lines)
+            for i in range(0, len(text), 3800):
+                await message.answer(text[i:i + 3800])
+
+        @dp.message(Command("send"))
+        async def send(message: Message) -> None:
+            if not self.is_admin(message.from_user and message.from_user.id):
+                return
+            parts = (message.html_text or "").split(maxsplit=1)
+            if len(parts) < 2:
+                await message.answer("Напишіть так: <code>/send текст повідомлення</code>")
+                return
+            await message.answer("📤 Надсилаю всім…")
+            ok, total = await self.broadcast_text(parts[1])
+            await message.answer(f"✅ Доставлено {ok} з {total}")
+
+        @dp.message(Command("broadcast"))
+        async def broadcast(message: Message) -> None:
+            if not self.is_admin(message.from_user and message.from_user.id):
+                return
+            await message.answer("📤 Надсилаю всім підписникам їхній актуальний графік…")
+            n = await self.broadcast_current()
+            await message.answer(f"✅ Надіслано в {n} чатів")
 
         @dp.callback_query(F.data == "back")
         async def back(cb: CallbackQuery) -> None:

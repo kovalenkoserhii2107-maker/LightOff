@@ -17,9 +17,15 @@ import hashlib, sqlite3, sys
 db = sqlite3.connect(sys.argv[1]); h = hashlib.sha256()
 for q in ("SELECT chat_id, region, grp FROM subscriptions ORDER BY 1,2,3",
           "SELECT region, grp, day, slots FROM schedules ORDER BY 1,2,3",
-          "SELECT region FROM regions_state ORDER BY 1"):
-    for row in db.execute(q):
-        h.update(repr(row).encode())
+          "SELECT region FROM regions_state ORDER BY 1",
+          "SELECT * FROM users ORDER BY 1",
+          "SELECT * FROM admins ORDER BY 1",
+          "SELECT * FROM meta ORDER BY 1"):
+    try:
+        for row in db.execute(q):
+            h.update(repr(row).encode())
+    except sqlite3.Error:
+        h.update(q.encode())
 print(h.hexdigest())
 PY
 }

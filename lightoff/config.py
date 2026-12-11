@@ -48,6 +48,9 @@ class Config:
     max_runtime: int = 0
     # Стиль картинки: classic (вертикальна шкала) або dial (циферблат 24 год)
     image_style: str = "classic"
+    # Разова розсилка актуального графіка всім підписникам: змініть тег — і після старту бот розішле
+    broadcast_tag: str = ""
+    broadcast_text: str = ""
 
     def source_url(self, region: str) -> str:
         return self.source_overrides.get(region) or self.source_template.format(region=region)
@@ -81,6 +84,8 @@ def load_config() -> Config:
         default_group=_normalize_group(os.environ.get("DEFAULT_GROUP", "")),
         max_runtime=int(os.environ.get("MAX_RUNTIME", "0") or 0),
         image_style=os.environ.get("IMAGE_STYLE", "classic").strip().lower() or "classic",
+        broadcast_tag=os.environ.get("BROADCAST_TAG", "").strip(),
+        broadcast_text=os.environ.get("BROADCAST_TEXT", "").strip(),
     )
 
 

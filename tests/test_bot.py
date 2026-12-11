@@ -171,3 +171,61 @@ def test_dial_render():
     for slots in ("0" * 48, "1" * 48, hours_to_slots(hours(off=(1, 24), second=(12,)))):
         assert render_dial(date(2026, 12, 11), "Черга 3.1", slots, "11.12, 08:15", "Одещина")[:4] == b"\x89PNG"
 
+
+
+def test_user_tracking_and_admin_stats(bot):
+    st = bot.storage
+    st.touch_user(1, "private", "ivan", "Іван Петренко")
+    st.touch_user(2, "group", None, "Будинок 3/3")
+    st.subscribe(1, "odesa", "GPV3.1")
+    st.subscribe(2, "odesa", "GPV3.1")
+    st.subscribe(3, "kyiv", "GPV1.1")  # старий підписник без запису в users
+    st.mark_blocked(2)
+    s = st.stats()
+    assert s["users"] == 2 and s["blocked"] == 1 and s["groups"] == 1 and s["subscribed"] == 2
+    rows = {r[0]: r for r in st.users_list()}
+    assert rows[1][3] == "Іван Петренко" and rows[1][7] == "odesa:GPV3.1"
+    assert rows[2][6] == 1 and st.subscribers("odesa", "GPV3.1") == [1]
+    st.touch_user(2, "group", None, None)  # повернулися — розблоковано, назва збереглася
+    assert {r[0]: r for r in st.users_list()}[2][3] == "Будинок 3/3"
+    st.add_admin(10)
+    assert bot.is_admin(10) and not bot.is_admin(1)
+
+
+def test_migration_adds_old_subscribers(tmp_path):
+    from lightoff.storage import Storage
+
+    s1 = Storage(tmp_path / "x.db")
+    s1.subscribe(77, "odesa", "GPV3.1")
+    s1.db.execute("DELETE FROM users")
+    s1.db.commit()
+    s1.db.close()
+    s2 = Storage(tmp_path / "x.db")
+    assert 77 in s2.active_user_ids()
+
+
+def test_startup_broadcast_once(bot):
+    bot.storage.subscribe(111, "kyiv-region", "GPV1.1")
+    bot.storage.subscribe(111, "kyiv-region", "GPV2.1")
+    bot.storage.subscribe(222, "kyiv-region", "GPV1.1")
+    bot.cfg.broadcast_tag, bot.cfg.broadcast_text = "dial-v1", "🆕 Новий вигляд"
+    run(bot.startup_broadcast())
+    m111 = [m for c, m in bot.fake.sent if c == 111]
+    assert m111[0] == "🆕 Новий вигляд" and m111.count("photo") == 2 and len(m111) == 5
+    bot.fake.sent.clear()
+    run(bot.startup_broadcast())  # той самий тег — повторно не надсилає
+    assert bot.fake.sent == []
+
+
+def test_blocked_user_is_marked(bot):
+    from aiogram.exceptions import TelegramForbiddenError
+    from aiogram.methods import SendMessage
+
+    bot.storage.touch_user(5, "private", None, "X")
+    bot.storage.subscribe(5, "kyiv-region", "GPV1.1")
+
+    async def forbidden():
+        raise TelegramForbiddenError(method=SendMessage(chat_id=5, text="x"), message="Forbidden: bot was blocked by the user")
+
+    run(bot._call(5, forbidden))
+    assert bot.storage.stats()["blocked"] == 1 and bot.storage.user_subscriptions(5) == []

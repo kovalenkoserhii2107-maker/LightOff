@@ -29,6 +29,9 @@ jobs:
       DEFAULT_REGION: odesa
       DEFAULT_GROUP: "3.1"
       IMAGE_STYLE: dial
+      # Разова розсилка актуального графіка всім підписникам. Щоб розіслати ще раз — змініть тег.
+      BROADCAST_TAG: dial-2026-12-11
+      BROADCAST_TEXT: "🆕 Оновлення: графік тепер у вигляді циферблата — точний час початку і кінця відключень підписано прямо на колі. Ось ваш актуальний графік 👇"
       CHECK_INTERVAL: "300"
       MAX_RUNTIME: "20400"
       REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
@@ -50,10 +53,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/bot.yml/enable"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: steps.token.outputs.ok == 'true'
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         if: steps.token.outputs.ok == 'true'
         with:
           python-version: "3.12"
