@@ -41,6 +41,9 @@ class Config:
     db_path: Path = ROOT / "data" / "bot.db"
     tz: ZoneInfo = ZoneInfo("Europe/Kyiv")
     admin_ids: set[int] = field(default_factory=set)
+    # Черга, яку бот пропонує першою кнопкою в /start (необов'язково)
+    default_region: str | None = None
+    default_group: str | None = None
 
     def source_url(self, region: str) -> str:
         return self.source_overrides.get(region) or self.source_template.format(region=region)
@@ -70,4 +73,14 @@ def load_config() -> Config:
         db_path=Path(os.environ.get("DB_PATH", str(ROOT / "data" / "bot.db"))),
         tz=ZoneInfo(os.environ.get("TIMEZONE", "Europe/Kyiv")),
         admin_ids=admin_ids,
+        default_region=os.environ.get("DEFAULT_REGION", "").strip() or None,
+        default_group=_normalize_group(os.environ.get("DEFAULT_GROUP", "")),
     )
+
+
+def _normalize_group(value: str) -> str | None:
+    """"3.1" або "GPV3.1" -> "GPV3.1"."""
+    value = value.strip()
+    if not value:
+        return None
+    return value if value.upper().startswith("GPV") else f"GPV{value}"

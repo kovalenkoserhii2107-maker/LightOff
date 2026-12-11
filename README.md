@@ -55,6 +55,13 @@
 docker compose up -d --build
 ```
 
+Щоб першою кнопкою в `/start` була ваша черга, додайте в `.env`:
+
+```
+DEFAULT_REGION=odesa
+DEFAULT_GROUP=3.1
+```
+
 База підписників зберігається в папці `data/` і не губиться при перезапуску.
 
 ### Без Docker

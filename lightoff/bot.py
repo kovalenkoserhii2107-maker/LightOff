@@ -228,6 +228,13 @@ class LightOffBot:
     # ============================================================ клавіатури
     def regions_kb(self) -> InlineKeyboardMarkup:
         rows = [[InlineKeyboardButton(text=self.region_name(r), callback_data=f"r:{r}")] for r in self.cfg.regions]
+        region, group = self.cfg.default_region, self.cfg.default_group
+        if region in self.cfg.regions and group:
+            data = self.cache.get(region)
+            name = data.group_name(group) if data else group.replace("GPV", "Черга ")
+            rows.insert(0, [InlineKeyboardButton(
+                text=f"⚡ {self.region_name(region)} · {name}", callback_data=f"g:{region}:{group}",
+            )])
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
     @staticmethod

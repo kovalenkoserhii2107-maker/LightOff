@@ -157,3 +157,9 @@ def test_subscribe_sends_current(bot):
     run(bot.send_current(555, "kyiv-region", "GPV1.1"))
     assert [m if m == "photo" else "text" for _, m in bot.fake.sent] == ["photo", "text"]
     assert "Графік на сьогодні" in bot.fake.sent[1][1]
+
+
+def test_default_queue_button(bot):
+    bot.cfg.default_region, bot.cfg.default_group = "kyiv-region", "GPV3.1"
+    first = bot.regions_kb().inline_keyboard[0][0]
+    assert first.callback_data == "g:kyiv-region:GPV3.1" and "Київщина" in first.text
