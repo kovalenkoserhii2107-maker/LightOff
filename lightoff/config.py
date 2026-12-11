@@ -46,7 +46,7 @@ class Config:
     default_group: str | None = None
     # Зупинитися через N секунд (для запуску в GitHub Actions змінами), 0 — працювати завжди
     max_runtime: int = 0
-    # Стиль картинки: classic (вертикальна шкала) або dial (циферблат)
+    # Стиль картинки: classic (вертикальна шкала), dial (циферблат 24 год), clocks (два циферблати)
     image_style: str = "classic"
 
     def source_url(self, region: str) -> str:
