@@ -163,3 +163,10 @@ def test_default_queue_button(bot):
     bot.cfg.default_region, bot.cfg.default_group = "kyiv-region", "GPV3.1"
     first = bot.regions_kb().inline_keyboard[0][0]
     assert first.callback_data == "g:kyiv-region:GPV3.1" and "Київщина" in first.text
+
+
+def test_dial_render():
+    from lightoff.render_dial import render_dial
+
+    for slots in ("0" * 48, "1" * 48, hours_to_slots(hours(off=(1, 24), second=(12,)))):
+        assert render_dial(date(2026, 12, 11), "Черга 3.1", slots, "11.12, 08:15", "Одещина")[:4] == b"\x89PNG"

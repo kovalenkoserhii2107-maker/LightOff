@@ -29,6 +29,7 @@ from aiogram.types import (
 from .config import REGION_NAMES, Config
 from .messages import CHANGED, CURRENT, HELP, NEW, WELCOME, schedule_text
 from .render import render_schedule
+from .render_dial import render_dial
 from .schedule import RegionData, parse_payload, short_update
 from .storage import Storage
 
@@ -184,12 +185,14 @@ class LightOffBot:
         group_name = data.group_name(group) if data else group
         updated = short_update(updated_raw)
 
-        key = f"{day.isoformat()}:{region}:{group}:" + hashlib.sha1(f"{slots}|{updated}".encode()).hexdigest()[:16]
+        style = self.cfg.image_style
+        key = f"{day.isoformat()}:{region}:{group}:" + hashlib.sha1(f"{slots}|{updated}|{style}".encode()).hexdigest()[:16]
         file_id = self.storage.get_photo(key)
         if file_id:
             photo = file_id
         else:
-            png = await asyncio.to_thread(render_schedule, day, group_name, slots, updated, self.region_name(region))
+            render = render_dial if style == "dial" else render_schedule
+            png = await asyncio.to_thread(render, day, group_name, slots, updated, self.region_name(region))
             photo = BufferedInputFile(png, filename=f"{group}_{day.isoformat()}.png")
 
         msg = await self._call(chat_id, lambda: self.bot.send_photo(chat_id, photo))

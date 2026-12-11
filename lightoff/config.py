@@ -46,6 +46,8 @@ class Config:
     default_group: str | None = None
     # Зупинитися через N секунд (для запуску в GitHub Actions змінами), 0 — працювати завжди
     max_runtime: int = 0
+    # Стиль картинки: classic (вертикальна шкала) або dial (циферблат)
+    image_style: str = "classic"
 
     def source_url(self, region: str) -> str:
         return self.source_overrides.get(region) or self.source_template.format(region=region)
@@ -78,6 +80,7 @@ def load_config() -> Config:
         default_region=os.environ.get("DEFAULT_REGION", "").strip() or None,
         default_group=_normalize_group(os.environ.get("DEFAULT_GROUP", "")),
         max_runtime=int(os.environ.get("MAX_RUNTIME", "0") or 0),
+        image_style=os.environ.get("IMAGE_STYLE", "classic").strip().lower() or "classic",
     )
 
 
