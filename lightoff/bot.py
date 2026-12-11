@@ -36,6 +36,9 @@ from .storage import Storage
 
 log = logging.getLogger("lightoff")
 
+# Збільшуйте, коли змінюється вигляд картинки, — щоб не надсилати старі закешовані фото
+RENDER_VERSION = 2
+
 BTN_NOW = "📅 Графік"
 BTN_ADD = "➕ Додати чергу"
 BTN_MY = "📋 Мої черги"
@@ -203,7 +206,7 @@ class LightOffBot:
         updated = short_update(updated_raw)
 
         style = self.cfg.image_style
-        key = f"{day.isoformat()}:{region}:{group}:" + hashlib.sha1(f"{slots}|{updated}|{style}".encode()).hexdigest()[:16]
+        key = f"{day.isoformat()}:{region}:{group}:" + hashlib.sha1(f"{slots}|{updated}|{style}|{RENDER_VERSION}".encode()).hexdigest()[:16]
         file_id = self.storage.get_photo(key)
         if file_id:
             photo = file_id

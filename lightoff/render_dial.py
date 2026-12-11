@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 from .render import (
     BG, BLOCK, BLOCK_BAR, GRID_BG, INK, LINE, LINE_STRONG, MUTED, PILL, PILL_TEXT, SUB, draw_icon, font,
 )
-from .schedule import OFF, ON, day_title, fmt_hours, fmt_minutes, slots_to_intervals, total_hours
+from .schedule import DAYS_UA, MONTHS_UA_GEN, OFF, ON, fmt_hours, fmt_minutes, slots_to_intervals, total_hours
 
 S = 2  # малюємо у 2x і зменшуємо — так краї кола згладжені
 W = 1080
@@ -102,16 +102,14 @@ def render_dial(day: date, group_name: str, slots: str, updated: str | None, reg
     img = Image.new("RGB", (_p(W), _p(H)), BG)
     d = ImageDraw.Draw(img)
 
-    # --- Шапка: дата зліва, черга в темній плашці справа (як на основній картинці)
-    _text(d, (40, 34), day_title(day), _f("black", 46), INK)
+    # --- Шапка: великий день тижня і дата зліва, черга в темній плашці справа
+    _text(d, (40, 70), DAYS_UA[day.weekday()], _f("black", 76), INK, anchor="lm")
+    _text(d, (42, 140), f"{day.day} {MONTHS_UA_GEN[day.month - 1]}", _f("bold", 44), SUB, anchor="lm")
     pf = _f("black", 28)
     pill_w = max(228, _text_w(d, group_name, pf) + 80)
-    d.rounded_rectangle([_p(W - 40 - pill_w), _p(38), _p(W - 40), _p(96)], radius=_p(29), fill=BLOCK)
-    _text(d, (W - 40 - pill_w / 2, 67), group_name, pf, "#FFFFFF", anchor="mm")
-
+    d.rounded_rectangle([_p(W - 40 - pill_w), _p(42), _p(W - 40), _p(100)], radius=_p(29), fill=BLOCK)
+    _text(d, (W - 40 - pill_w / 2, 71), group_name, pf, "#FFFFFF", anchor="mm")
     off = total_hours(slots, OFF)
-    draw_icon(d, _p(53), _p(121), _p(24), bolt=SUB)
-    _text(d, (78, 121), f"Всього: {fmt_hours(off)} год", _f("bold", 28), SUB, anchor="lm")
 
     # --- Циферблат
     cx, cy, R, thick = W / 2, 612, 306, 92
