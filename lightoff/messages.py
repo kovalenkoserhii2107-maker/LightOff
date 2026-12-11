@@ -1,0 +1,110 @@
+"""Тексти повідомлень (HTML-розмітка Telegram)."""
+from __future__ import annotations
+
+from datetime import date, datetime
+from html import escape
+
+from .schedule import OFF, ON, Interval, day_title, fmt_hours, fmt_minutes, slots_to_intervals, total_hours
+
+NEW = "new"
+CHANGED = "changed"
+CURRENT = "current"
+
+
+def relative_day(day: date, today: date) -> str:
+    delta = (day - today).days
+    return {0: "сьогодні", 1: "завтра", -1: "вчора"}.get(delta, day.strftime("%d.%m"))
+
+
+def _interval_line(iv: Interval) -> str:
+    return f"🔴 <b>{iv.label()}</b>  ({fmt_hours(iv.hours)} год)"
+
+
+def _now_status(slots: str, now: datetime) -> str | None:
+    idx = (now.hour * 60 + now.minute) // 30
+    state = slots[idx]
+    if state == OFF:
+        j = idx
+        while j < 48 and slots[j] == OFF:
+            j += 1
+        back = "до кінця доби" if j >= 48 else f"до {fmt_minutes(j * 30)}"
+        return f"⚫️ Зараз світла немає ({back})"
+    nxt = next((j for j in range(idx + 1, 48) if slots[j] == OFF), None)
+    if nxt is None:
+        return "💡 Зараз світло є, до кінця доби відключень не заплановано"
+    return f"💡 Зараз світло є, наступне відключення о {fmt_minutes(nxt * 30)}"
+
+
+def schedule_text(
+    *,
+    kind: str,
+    day: date,
+    now: datetime,
+    region_name: str,
+    group_name: str,
+    slots: str,
+    updated: str | None,
+    old_slots: str | None = None,
+) -> str:
+    rel = relative_day(day, now.date())
+    if kind == NEW:
+        header = f"📅 <b>Графік на {rel}</b>"
+    elif kind == CHANGED:
+        header = f"⚠️ <b>Зміни в графіку на {rel}</b>"
+    else:
+        header = f"🗓 <b>Графік на {rel}</b>"
+
+    lines = [
+        header,
+        f"<b>{escape(day_title(day))}</b>",
+        f"📍 {escape(region_name)} · {escape(group_name)}",
+        "",
+    ]
+
+    intervals = slots_to_intervals(slots)
+    if intervals:
+        lines += [_interval_line(iv) for iv in intervals]
+    else:
+        lines.append("✅ Відключень не заплановано")
+
+    off = total_hours(slots, OFF)
+    lines += [
+        "",
+        f"🔌 Без світла: <b>{fmt_hours(off)} год</b>",
+        f"💡 Зі світлом: <b>{fmt_hours(total_hours(slots, ON))} год</b>",
+    ]
+
+    if kind == CHANGED and old_slots is not None:
+        old = slots_to_intervals(old_slots)
+        was = ", ".join(iv.label() for iv in old) if old else "без відключень"
+        diff = fmt_hours(off - total_hours(old_slots, OFF))
+        if not diff.startswith("-") and diff != "0":
+            diff = "+" + diff
+        lines += ["", f"↩️ Було: <s>{was}</s>", f"Різниця: {diff} год без світла"]
+
+    if day == now.date():
+        status = _now_status(slots, now)
+        if status:
+            lines += ["", status]
+
+    if updated:
+        lines += ["", f"<i>Оновлено ДТЕК: {escape(updated)}</i>"]
+    return "\n".join(lines)
+
+
+WELCOME = (
+    "👋 Привіт! Я надсилаю графіки відключень світла ДТЕК.\n\n"
+    "• Як тільки з’являється графік на завтра — одразу надішлю.\n"
+    "• Якщо графік змінився — теж повідомлю.\n"
+    "• Перевіряю сайт кожні 5 хвилин.\n\n"
+    "Кнопки меню — внизу екрана 👇"
+)
+
+HELP = (
+    "<b>Команди</b>\n"
+    "/start — підписатися на чергу\n"
+    "/now — графік зараз (сьогодні і завтра)\n"
+    "/my — мої черги / відписатися\n"
+    "/stop — відписатися від усього\n\n"
+    "Свою чергу можна дізнатися на сайті ДТЕК за адресою."
+)

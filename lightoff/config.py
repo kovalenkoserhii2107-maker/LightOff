@@ -1,0 +1,73 @@
+"""Налаштування бота. Усе береться зі змінних середовища (або файлу .env)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Регіони ДТЕК: id -> назва для кнопок
+REGION_NAMES: dict[str, str] = {
+    "kyiv": "м. Київ",
+    "kyiv-region": "Київщина",
+    "odesa": "Одещина",
+    "dnipro": "Дніпропетровщина",
+}
+
+DEFAULT_SOURCE = "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/{region}.json"
+
+
+def _load_dotenv(path: Path) -> None:
+    """Мінімальний парсер .env, щоб не тягнути зайву залежність."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+@dataclass
+class Config:
+    bot_token: str
+    check_interval: int = 300
+    regions: list[str] = field(default_factory=lambda: list(REGION_NAMES))
+    source_template: str = DEFAULT_SOURCE
+    source_overrides: dict[str, str] = field(default_factory=dict)
+    db_path: Path = ROOT / "data" / "bot.db"
+    tz: ZoneInfo = ZoneInfo("Europe/Kyiv")
+    admin_ids: set[int] = field(default_factory=set)
+
+    def source_url(self, region: str) -> str:
+        return self.source_overrides.get(region) or self.source_template.format(region=region)
+
+
+def load_config() -> Config:
+    _load_dotenv(ROOT / ".env")
+    token = os.environ.get("BOT_TOKEN", "").strip()
+    if not token:
+        raise SystemExit("BOT_TOKEN не задано. Скопіюйте .env.example у .env і вкажіть токен від @BotFather.")
+
+    regions = [r.strip() for r in os.environ.get("REGIONS", ",".join(REGION_NAMES)).split(",") if r.strip()]
+    overrides = {}
+    for region in regions:
+        env_key = "SOURCE_URL_" + region.upper().replace("-", "_")
+        if os.environ.get(env_key):
+            overrides[region] = os.environ[env_key].strip()
+
+    admin_ids = {int(x) for x in os.environ.get("ADMIN_IDS", "").replace(" ", "").split(",") if x}
+
+    return Config(
+        bot_token=token,
+        check_interval=max(60, int(os.environ.get("CHECK_INTERVAL", "300"))),
+        regions=regions,
+        source_template=os.environ.get("SOURCE_TEMPLATE", DEFAULT_SOURCE).strip(),
+        source_overrides=overrides,
+        db_path=Path(os.environ.get("DB_PATH", str(ROOT / "data" / "bot.db"))),
+        tz=ZoneInfo(os.environ.get("TIMEZONE", "Europe/Kyiv")),
+        admin_ids=admin_ids,
+    )
