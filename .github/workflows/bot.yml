@@ -1,0 +1,70 @@
+name: LightOff bot
+
+# Бот працює змінами по ~5 год 40 хв. Щогодинний запуск стає в чергу (concurrency),
+# тож нова зміна стартує одразу, щойно закінчиться попередня — бот працює цілодобово.
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "lightoff/**"
+      - "deploy/**"
+      - ".github/workflows/bot.yml"
+      - "requirements.txt"
+
+concurrency:
+  group: lightoff-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # збереження зашифрованого стану в гілку bot-state
+  actions: write    # щоб GitHub не вимикав розклад через 60 днів
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
+      DEFAULT_REGION: odesa
+      DEFAULT_GROUP: "3.1"
+      CHECK_INTERVAL: "300"
+      MAX_RUNTIME: "20400"
+      REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+    steps:
+      - name: Перевірка токена
+        id: token
+        run: |
+          if [ -z "$BOT_TOKEN" ]; then
+            echo "::warning::Секрет BOT_TOKEN не задано: Settings → Secrets and variables → Actions → New repository secret"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Не давати GitHub вимкнути розклад
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/bot.yml/enable"
+
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.ok == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.token.outputs.ok == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Залежності
+        if: steps.token.outputs.ok == 'true'
+        run: pip install -r requirements.txt
+
+      - name: Запуск бота
+        if: steps.token.outputs.ok == 'true'
+        run: ./deploy/actions_run.sh

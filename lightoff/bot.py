@@ -397,6 +397,12 @@ class LightOffBot:
             BotCommand(command="help", description="Допомога"),
         ])
         checker = asyncio.create_task(self.checker_loop())
+        if self.cfg.max_runtime > 0:
+            async def stop_later() -> None:
+                await asyncio.sleep(self.cfg.max_runtime)
+                log.info("Минуло MAX_RUNTIME=%s с — зупиняюся", self.cfg.max_runtime)
+                await self.dp.stop_polling()
+            asyncio.create_task(stop_later())
         try:
             await self.dp.start_polling(self.bot, allowed_updates=self.dp.resolve_used_update_types())
         finally:
