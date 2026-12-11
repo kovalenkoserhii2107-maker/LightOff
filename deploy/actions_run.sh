@@ -70,6 +70,14 @@ PY
   ) && LAST_HASH="$hash" && echo "Стан збережено ($(date -u +%T))" || echo "::warning::Не вдалося зберегти стан"
 }
 
+# Чи з'явилася в main новіша версія коду — тоді завершуємо зміну, щоб одразу стартувала нова
+new_version() {
+  [ -n "${GITHUB_SHA:-}" ] || return 1
+  local head
+  head="$(git ls-remote "$REPO_URL" refs/heads/main 2>/dev/null | cut -f1)"
+  [ -n "$head" ] && [ "$head" != "$GITHUB_SHA" ]
+}
+
 restore
 
 DEADLINE=$(( $(date +%s) + ${MAX_RUNTIME:-20400} ))
@@ -89,6 +97,11 @@ while [ "$STOP" = 0 ]; do
       sleep 10
     done
     save
+    if [ "$STOP" = 0 ] && new_version; then
+      echo "У main нова версія — завершую зміну, щоб її запустити"
+      STOP=1
+      kill -TERM "$BOT_PID" 2>/dev/null
+    fi
   done
   wait "$BOT_PID"
   CODE=$?
