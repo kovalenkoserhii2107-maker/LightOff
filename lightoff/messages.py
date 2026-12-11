@@ -57,7 +57,7 @@ def schedule_text(
     lines = [
         header,
         f"<b>{escape(day_title(day))}</b>",
-        f"📍 {escape(region_name)} · {escape(group_name)}",
+        "📍 " + " · ".join(escape(x) for x in (region_name, group_name) if x),
         "",
     ]
 
@@ -116,3 +116,4 @@ ADMIN_HELP = (
     "/send <i>текст</i> — повідомлення всім користувачам\n"
     "/broadcast — надіслати всім підписникам їхній актуальний графік"
 )
+

@@ -50,6 +50,8 @@ class Config:
     image_style: str = "classic"
     # Разова розсилка актуального графіка всім підписникам: змініть тег — і після старту бот розішле
     broadcast_tag: str = ""
+    # Обмежений набір черг [(регіон, група)]: /start одразу пропонує лише їх, без вибору регіону
+    fixed_queues: list[tuple[str, str]] = field(default_factory=list)
     broadcast_text: str = ""
 
     def source_url(self, region: str) -> str:
@@ -63,6 +65,13 @@ def load_config() -> Config:
         raise SystemExit("BOT_TOKEN не задано. Скопіюйте .env.example у .env і вкажіть токен від @BotFather.")
 
     regions = [r.strip() for r in os.environ.get("REGIONS", ",".join(REGION_NAMES)).split(",") if r.strip()]
+    fixed: list[tuple[str, str]] = []
+    for item in os.environ.get("FIXED_QUEUES", "").replace(" ", "").split(","):  # "odesa/3.1,odesa/6.1"
+        if "/" in item:
+            f_region, _, f_group = item.partition("/")
+            fixed.append((f_region, _normalize_group(f_group) or ""))
+    if fixed:
+        regions = list(dict.fromkeys(r for r, _ in fixed))
     overrides = {}
     for region in regions:
         env_key = "SOURCE_URL_" + region.upper().replace("-", "_")
@@ -85,6 +94,7 @@ def load_config() -> Config:
         max_runtime=int(os.environ.get("MAX_RUNTIME", "0") or 0),
         image_style=os.environ.get("IMAGE_STYLE", "classic").strip().lower() or "classic",
         broadcast_tag=os.environ.get("BROADCAST_TAG", "").strip(),
+        fixed_queues=fixed,
         broadcast_text=os.environ.get("BROADCAST_TEXT", "").strip(),
     )
 

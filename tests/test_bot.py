@@ -229,3 +229,84 @@ def test_blocked_user_is_marked(bot):
 
     run(bot._call(5, forbidden))
     assert bot.storage.stats()["blocked"] == 1 and bot.storage.user_subscriptions(5) == []
+
+
+# ------------------------------------------------- режим обмеженого набору черг
+
+def test_fixed_queues_flow(tmp_path):
+    import datetime as dt
+
+    from aiogram import Bot
+    from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage, SendPhoto
+    from aiogram.types import Message as TgMessage
+    from aiogram.types import Update
+
+    from lightoff.bot import LightOffBot
+
+    calls = []
+
+    class FakeBot(Bot):
+        async def __call__(self, method, request_timeout=None):
+            calls.append(method)
+            if isinstance(method, (SendMessage, SendPhoto)):
+                extra = {"photo": [{"file_id": "F", "file_unique_id": "U", "width": 1, "height": 1}]} \
+                    if isinstance(method, SendPhoto) else {"text": method.text}
+                return TgMessage(message_id=len(calls), date=dt.datetime.now(),
+                                 chat={"id": method.chat_id, "type": "private"}, **extra)
+            return True
+
+    cfg = Config(bot_token="123456:TESTTOKEN0", regions=["kyiv-region"], db_path=tmp_path / "f.db",
+                 fixed_queues=[("kyiv-region", "GPV3.1"), ("kyiv-region", "GPV6.1")])
+    b = LightOffBot(cfg)
+    fb = FakeBot("123456:TESTTOKEN0")
+    b.bot = fb
+    data = parse_payload("kyiv-region", FIXTURE.read_text(encoding="utf-8"), TZ)
+    b.cache["kyiv-region"] = data
+    b.cache_time["kyiv-region"] = 10**12
+    b.now = lambda: datetime.combine(min(data.days), datetime.min.time(), TZ).replace(hour=12)
+
+    user = {"id": 9, "is_bot": False, "first_name": "Оля"}
+    chat = {"id": 9, "type": "private", "first_name": "Оля"}
+
+    def message(text, n=[0]):
+        n[0] += 1
+        return Update.model_validate({"update_id": n[0], "message": {
+            "message_id": n[0], "date": 0, "chat": chat, "from": user, "text": text,
+            "entities": [{"type": "bot_command", "offset": 0, "length": len(text)}] if text.startswith("/") else []}},
+            context={"bot": fb})
+
+    def press(data_, n=[100]):
+        n[0] += 1
+        return Update.model_validate({"update_id": n[0], "callback_query": {
+            "id": str(n[0]), "from": user, "chat_instance": "c", "data": data_,
+            "message": {"message_id": 1, "date": 1796990000, "chat": chat, "text": "x"}}}, context={"bot": fb})
+
+    # старий підписник іншої черги — буде відписаний і отримає пропозицію
+    b.storage.subscribe(5, "kyiv-region", "GPV1.1")
+    run(b.migrate_to_fixed())
+    assert b.storage.user_subscriptions(5) == []
+    note = [c for c in calls if isinstance(c, SendMessage) and c.chat_id == 5][0]
+    assert "Черга 3.1 і Черга 6.1" in note.text
+
+    calls.clear()
+    run(b.dp.feed_update(fb, message("/start")))
+    picker = [c for c in calls if isinstance(c, SendMessage)][-1]
+    labels = [btn.text for row in picker.reply_markup.inline_keyboard for btn in row]
+    assert labels == ["Черга 3.1", "Черга 6.1"]  # одразу вибір черги, без регіонів
+
+    calls.clear()
+    run(b.dp.feed_update(fb, press("g:kyiv-region:GPV6.1")))
+    assert b.storage.user_subscriptions(9) == [("kyiv-region", "GPV6.1")]
+    kinds = [type(c).__name__ for c in calls]
+    assert "SendPhoto" in kinds and kinds.index("SendPhoto") < len(kinds) - 1  # фото, потім текст
+    edit = [c for c in calls if isinstance(c, EditMessageText)][0]
+    assert [btn.text for row in edit.reply_markup.inline_keyboard for btn in row] == ["Черга 3.1", "✅ Черга 6.1"]
+    text = [c for c in calls if isinstance(c, SendMessage)][-1].text
+    assert "📍 Черга 6.1" in text and "Київщина" not in text
+
+    calls.clear()
+    run(b.dp.feed_update(fb, press("g:kyiv-region:GPV1.1")))  # не дозволена черга
+    assert any(isinstance(c, AnswerCallbackQuery) and c.show_alert for c in calls)
+    assert b.storage.user_subscriptions(9) == [("kyiv-region", "GPV6.1")]
+    run(fb.session.close())
+    run(b.http.aclose())
