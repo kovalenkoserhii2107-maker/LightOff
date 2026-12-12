@@ -100,7 +100,9 @@ while [ "$STOP" = 0 ]; do
   while kill -0 "$BOT_PID" 2>/dev/null; do
     for _ in $(seq 60); do
       kill -0 "$BOT_PID" 2>/dev/null || break
-      sleep 10
+      sleep 10 &
+      wait $! 2>/dev/null   # wait переривається сигналом одразу, а sleep — ні
+      [ "$STOP" = 1 ] && break
     done
     save
     if [ "$STOP" = 0 ] && new_version; then
@@ -113,8 +115,10 @@ while [ "$STOP" = 0 ]; do
   CODE=$?
   save
   [ "$CODE" = 0 ] && break
+  [ "$STOP" = 1 ] && break
   echo "::warning::Бот завершився з кодом $CODE, перезапуск через 30 с"
-  sleep 30
+  sleep 30 &
+  wait $! 2>/dev/null
 done
 save
 exit 0

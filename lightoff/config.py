@@ -53,6 +53,8 @@ class Config:
     # Обмежений набір черг [(регіон, група)]: /start одразу пропонує лише їх, без вибору регіону
     fixed_queues: list[tuple[str, str]] = field(default_factory=list)
     broadcast_text: str = ""
+    # Токен GitHub: тоді дзеркало на GitHub читається через API — свіжі дані без кешу CDN
+    github_token: str = ""
 
     def source_url(self, region: str) -> str:
         return self.source_overrides.get(region) or self.source_template.format(region=region)
@@ -97,6 +99,7 @@ def load_config() -> Config:
         broadcast_tag=os.environ.get("BROADCAST_TAG", "").strip(),
         fixed_queues=fixed,
         broadcast_text=os.environ.get("BROADCAST_TEXT", "").strip(),
+        github_token=os.environ.get("SOURCE_GITHUB_TOKEN", "").strip(),
     )
 
 

@@ -36,6 +36,7 @@ from .schedule import RegionData, parse_payload, short_update
 from .storage import Storage
 
 log = logging.getLogger("lightoff")
+_RAW_GITHUB = re.compile(r"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+?)(?:\?.*)?$")
 
 # Збільшуйте, коли змінюється вигляд картинки, — щоб не надсилати старі закешовані фото
 RENDER_VERSION = 2
@@ -85,6 +86,7 @@ class LightOffBot:
         )
         self.cache: dict[str, RegionData] = {}
         self.cache_time: dict[str, float] = {}
+        self.etags: dict[str, str] = {}
         self._register()
 
     # ================================================================ дані
@@ -141,12 +143,47 @@ class LightOffBot:
         ]
         return InlineKeyboardMarkup(inline_keyboard=self._grid(buttons, 3 if len(buttons) > 4 else 2))
 
+    async def _fetch_github_api(self, region: str, url: str) -> RegionData | None:
+        """Читає файл дзеркала через GitHub API: без 5-хвилинного кешу CDN raw.githubusercontent.com.
+
+        Умовний запит з ETag: відповідь 304 («не змінилось») не витрачає ліміт запитів.
+        Повертає None, якщо API недоступне — тоді беремо звичайне посилання.
+        """
+        m = _RAW_GITHUB.match(url)
+        if not m or not self.cfg.github_token:
+            return None
+        owner, repo, ref, path = m.groups()
+        headers = {
+            "Accept": "application/vnd.github.raw+json",
+            "Authorization": f"Bearer {self.cfg.github_token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        etag = self.etags.get(region)
+        if etag and region in self.cache:
+            headers["If-None-Match"] = etag
+        try:
+            resp = await self.http.get(
+                f"https://api.github.com/repos/{owner}/{repo}/contents/{path}", params={"ref": ref}, headers=headers,
+            )
+            if resp.status_code == 304:
+                return self.cache[region]
+            resp.raise_for_status()
+            data = parse_payload(region, resp.text, self.cfg.tz)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("GitHub API для %s недоступне (%s) — беру звичайне посилання", region, exc)
+            return None
+        if resp.headers.get("ETag"):
+            self.etags[region] = resp.headers["ETag"]
+        return data
+
     async def fetch(self, region: str) -> RegionData:
         url = self.cfg.source_url(region)
-        params = {"t": str(int(time.time()))} if url.endswith(".json") else None  # обхід кешу CDN
-        resp = await self.http.get(url, params=params)
-        resp.raise_for_status()
-        data = parse_payload(region, resp.text, self.cfg.tz)
+        data = await self._fetch_github_api(region, url)
+        if data is None:
+            params = {"t": str(int(time.time()))} if url.endswith(".json") else None
+            resp = await self.http.get(url, params=params)
+            resp.raise_for_status()
+            data = parse_payload(region, resp.text, self.cfg.tz)
         self.cache[region] = data
         self.cache_time[region] = time.time()
         return data
