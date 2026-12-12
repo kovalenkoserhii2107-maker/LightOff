@@ -104,16 +104,35 @@ class LightOffBot:
     def kb(self, chat_id: int) -> ReplyKeyboardMarkup:
         return MAIN_KB
 
+    def is_allowed(self, region: str, group: str) -> bool:
+        return any(r == region and g in (group, "*") for r, g in self.cfg.fixed_queues)
+
+    def allowed_queues(self) -> list[tuple[str, str]]:
+        """Дозволені черги; "*" розгортається в усі черги регіону з останніх даних ДТЕК."""
+        out: list[tuple[str, str]] = []
+        for r, g in self.cfg.fixed_queues:
+            if g == "*":
+                data = self.cache.get(r)
+                out += [(r, x) for x in (data.groups() if data else [])]
+            else:
+                out.append((r, g))
+        return list(dict.fromkeys(out))
+
+    async def ensure_fixed_data(self) -> None:
+        for r in {r for r, g in self.cfg.fixed_queues if g == "*"}:
+            await self.get_data(r)
+
     def fixed_kb(self, chat_id: int) -> InlineKeyboardMarkup:
         """Кнопки з дозволеними чергами; ✅ — вже підписані."""
         subs = set(self.storage.user_subscriptions(chat_id))
+        queues = self.allowed_queues()
         buttons = [
             InlineKeyboardButton(
                 text=("✅ " if (r, g) in subs else "") + self.group_label(r, g), callback_data=f"g:{r}:{g}",
             )
-            for r, g in self.cfg.fixed_queues
+            for r, g in queues
         ]
-        return InlineKeyboardMarkup(inline_keyboard=self._grid(buttons, 2))
+        return InlineKeyboardMarkup(inline_keyboard=self._grid(buttons, 3 if len(buttons) > 4 else 2))
 
     async def fetch(self, region: str) -> RegionData:
         url = self.cfg.source_url(region)
@@ -324,16 +343,19 @@ class LightOffBot:
 
     async def migrate_to_fixed(self) -> None:
         """Якщо задано FIXED_QUEUES — прибрати підписки на інші черги і повідомити цих людей."""
-        allowed = set(self.cfg.fixed_queues)
-        if not allowed:
+        if not self.cfg.fixed_queues:
             return
-        names = " і ".join(self.group_label(r, g) for r, g in self.cfg.fixed_queues)
+        await self.ensure_fixed_data()
+        if any(g == "*" for _, g in self.cfg.fixed_queues):
+            what = "для Одещини"
+        else:
+            what = "лише для: <b>" + " і ".join(self.group_label(r, g) for r, g in self.cfg.fixed_queues) + "</b> (Одещина)"
         for chat_id, region, group in self.storage.all_subscriptions():
-            if (region, group) in allowed:
+            if self.is_allowed(region, group):
                 continue
             self.storage.unsubscribe(chat_id, region, group)
             if not self.storage.user_subscriptions(chat_id):
-                text = f"ℹ️ Бот тепер надсилає графіки лише для: <b>{names}</b> (Одещина). Оберіть свою чергу:"
+                text = f"ℹ️ Бот тепер надсилає графіки {what}. Оберіть свою чергу:"
                 kb = self.fixed_kb(chat_id)
                 await self._call(chat_id, lambda: self.bot.send_message(chat_id, text, reply_markup=kb))
                 await asyncio.sleep(0.1)
@@ -589,14 +611,18 @@ class LightOffBot:
     def _register_fixed(self) -> None:
         """Обмежений набір черг: /start одразу пропонує черги, без регіонів. Реєструється першим."""
         dp = self.dp
-        allowed = set(self.cfg.fixed_queues)
 
-        async def offer(chat_id: int, message: Message | None = None) -> None:
-            if len(self.cfg.fixed_queues) == 1:  # одна черга — одразу підписуємо
-                region, group = self.cfg.fixed_queues[0]
+        async def offer(chat_id: int) -> None:
+            await self.ensure_fixed_data()
+            queues = self.allowed_queues()
+            if len(queues) == 1:  # одна черга — одразу підписуємо
+                region, group = queues[0]
                 self.storage.subscribe(chat_id, region, group)
                 await self.bot.send_message(chat_id, f"✅ Ви підписані: <b>{self.group_label(region, group)}</b>")
                 await self.send_current(chat_id, region, group)
+                return
+            if not queues:
+                await self.bot.send_message(chat_id, "😔 Не вдалося отримати список черг з сайту ДТЕК. Спробуйте пізніше.")
                 return
             await self.bot.send_message(chat_id, "Оберіть свою чергу:", reply_markup=self.fixed_kb(chat_id))
 
@@ -612,7 +638,7 @@ class LightOffBot:
         @dp.message(Command("now"))
         @dp.message(F.text == BTN_NOW)
         async def f_now(message: Message) -> None:
-            subs = [s for s in self.storage.user_subscriptions(message.chat.id) if s in allowed]
+            subs = [s for s in self.storage.user_subscriptions(message.chat.id) if self.is_allowed(*s)]
             if not subs:
                 await offer(message.chat.id)
                 return
@@ -622,9 +648,10 @@ class LightOffBot:
         @dp.callback_query(F.data.startswith("g:"))
         async def f_choose(cb: CallbackQuery) -> None:
             _, region, group = cb.data.split(":", 2)
-            if (region, group) not in allowed:
+            if not self.is_allowed(region, group):
                 await cb.answer("Ця черга більше не підтримується", show_alert=True)
                 return
+            await self.ensure_fixed_data()
             chat_id = cb.message.chat.id
             added = self.storage.subscribe(chat_id, region, group)
             await cb.answer("Підписано" if added else "Ви вже підписані")
@@ -638,6 +665,7 @@ class LightOffBot:
 
         @dp.callback_query(F.data.regexp(r"^(r|q):") | (F.data == "back"))
         async def f_old_buttons(cb: CallbackQuery) -> None:
+            await self.ensure_fixed_data()
             await cb.message.edit_text("Оберіть свою чергу:", reply_markup=self.fixed_kb(cb.message.chat.id))
             await cb.answer()
 

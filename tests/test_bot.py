@@ -310,3 +310,84 @@ def test_fixed_queues_flow(tmp_path):
     assert b.storage.user_subscriptions(9) == [("kyiv-region", "GPV6.1")]
     run(fb.session.close())
     run(b.http.aclose())
+
+
+def _fixed_bot(tmp_path, fixed):
+    import datetime as dt
+
+    from aiogram import Bot
+    from aiogram.methods import SendMessage, SendPhoto
+    from aiogram.types import Message as TgMessage
+    from aiogram.types import Update
+
+    from lightoff.bot import LightOffBot
+
+    calls = []
+
+    class FakeBot(Bot):
+        async def __call__(self, method, request_timeout=None):
+            calls.append(method)
+            if isinstance(method, (SendMessage, SendPhoto)):
+                extra = {"photo": [{"file_id": "F", "file_unique_id": "U", "width": 1, "height": 1}]} \
+                    if isinstance(method, SendPhoto) else {"text": method.text}
+                return TgMessage(message_id=len(calls), date=dt.datetime.now(),
+                                 chat={"id": method.chat_id, "type": "private"}, **extra)
+            return True
+
+    b = LightOffBot(Config(bot_token="123456:TESTTOKEN0", regions=["kyiv-region"],
+                           db_path=tmp_path / "w.db", fixed_queues=fixed))
+    fb = FakeBot("123456:TESTTOKEN0")
+    b.bot = fb
+    data = parse_payload("kyiv-region", FIXTURE.read_text(encoding="utf-8"), TZ)
+    b.cache["kyiv-region"] = data
+    b.cache_time["kyiv-region"] = 10**12
+    b.now = lambda: datetime.combine(min(data.days), datetime.min.time(), TZ).replace(hour=12)
+    user = {"id": 9, "is_bot": False, "first_name": "Оля"}
+    chat = {"id": 9, "type": "private", "first_name": "Оля"}
+    counter = [0]
+
+    def message(text):
+        counter[0] += 1
+        return Update.model_validate({"update_id": counter[0], "message": {
+            "message_id": counter[0], "date": 1796990000, "chat": chat, "from": user, "text": text,
+            "entities": [{"type": "bot_command", "offset": 0, "length": len(text)}] if text.startswith("/") else []}},
+            context={"bot": fb})
+
+    def press(data_):
+        counter[0] += 1
+        return Update.model_validate({"update_id": counter[0], "callback_query": {
+            "id": str(counter[0]), "from": user, "chat_instance": "c", "data": data_,
+            "message": {"message_id": 1, "date": 1796990000, "chat": chat, "text": "x"}}}, context={"bot": fb})
+
+    return b, fb, calls, message, press
+
+
+def test_all_queues_of_region(tmp_path):
+    from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
+
+    b, fb, calls, message, press = _fixed_bot(tmp_path, [("kyiv-region", "*")])
+    b.storage.subscribe(5, "kyiv", "GPV1.1")          # інший регіон — прибирається
+    b.storage.subscribe(6, "kyiv-region", "GPV2.2")   # будь-яка черга регіону — лишається
+    run(b.migrate_to_fixed())
+    assert b.storage.user_subscriptions(5) == [] and b.storage.user_subscriptions(6) == [("kyiv-region", "GPV2.2")]
+    assert any(isinstance(c, SendMessage) and c.chat_id == 5 for c in calls)
+    assert not any(isinstance(c, SendMessage) and c.chat_id == 6 for c in calls)
+
+    calls.clear()
+    run(b.dp.feed_update(fb, message("/start")))
+    kb = [c for c in calls if isinstance(c, SendMessage)][-1].reply_markup.inline_keyboard
+    labels = [btn.text for row in kb for btn in row]
+    assert len(labels) == 12 and labels[:3] == ["Черга 1.1", "Черга 1.2", "Черга 2.1"]
+    assert all(len(row) == 3 for row in kb)
+
+    calls.clear()
+    run(b.dp.feed_update(fb, press("g:kyiv-region:GPV5.2")))
+    assert b.storage.user_subscriptions(9) == [("kyiv-region", "GPV5.2")]
+    edit = [c for c in calls if isinstance(c, EditMessageText)][0]
+    assert "✅ Черга 5.2" in [btn.text for row in edit.reply_markup.inline_keyboard for btn in row]
+
+    calls.clear()
+    run(b.dp.feed_update(fb, press("g:kyiv:GPV1.1")))
+    assert any(isinstance(c, AnswerCallbackQuery) and c.show_alert for c in calls)
+    run(fb.session.close())
+    run(b.http.aclose())

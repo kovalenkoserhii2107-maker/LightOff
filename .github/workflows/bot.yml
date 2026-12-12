@@ -26,8 +26,9 @@ jobs:
     env:
       BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
       ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
-      # Лише ці черги: /start одразу пропонує їх, без вибору регіону. Додати чергу — через кому
-      FIXED_QUEUES: odesa/3.1,odesa/6.1
+      # Усі черги Одещини: /start одразу пропонує їх, без вибору регіону.
+      # Можна й конкретні черги через кому: odesa/3.1,odesa/6.1
+      FIXED_QUEUES: odesa/*
       IMAGE_STYLE: dial
       # Разова розсилка актуального графіка всім підписникам. Щоб розіслати ще раз — змініть тег.
       BROADCAST_TAG: dial-2026-12-11

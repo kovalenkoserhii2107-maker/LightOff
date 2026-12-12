@@ -69,7 +69,8 @@ def load_config() -> Config:
     for item in os.environ.get("FIXED_QUEUES", "").replace(" ", "").split(","):  # "odesa/3.1,odesa/6.1"
         if "/" in item:
             f_region, _, f_group = item.partition("/")
-            fixed.append((f_region, _normalize_group(f_group) or ""))
+            # "*" — усі черги регіону (список береться з даних ДТЕК)
+            fixed.append((f_region, "*" if f_group == "*" else _normalize_group(f_group) or ""))
     if fixed:
         regions = list(dict.fromkeys(r for r, _ in fixed))
     overrides = {}
