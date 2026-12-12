@@ -28,7 +28,8 @@ from aiogram.types import (
 )
 
 from .config import REGION_NAMES, Config
-from .messages import ADMIN_HELP, CHANGED, CURRENT, HELP, NEW, WELCOME, schedule_text
+from .branding import apply_branding, area_genitive
+from .messages import ADMIN_HELP, CHANGED, CURRENT, NEW, help_text, schedule_text, welcome_text
 from .render import render_schedule
 from .render_dial import render_dial
 from .schedule import RegionData, parse_payload, short_update
@@ -92,6 +93,12 @@ class LightOffBot:
 
     def region_name(self, region: str) -> str:
         return REGION_NAMES.get(region, region)
+
+    def welcome(self) -> str:
+        return welcome_text(area_genitive(self.cfg.regions), self.cfg.image_style == "dial")
+
+    def help(self) -> str:
+        return help_text(area_genitive(self.cfg.regions), self.cfg.image_style == "dial")
 
     def place_label(self, region: str) -> str:
         """Назва регіону в текстах; у режимі однієї черги не показуємо."""
@@ -449,12 +456,12 @@ class LightOffBot:
         @dp.message(F.text == BTN_ADD)
         async def start(message: Message) -> None:
             if message.text != BTN_ADD:
-                await message.answer(WELCOME, reply_markup=MAIN_KB)
+                await message.answer(self.welcome(), reply_markup=MAIN_KB)
             await message.answer("Оберіть регіон:", reply_markup=self.regions_kb())
 
         @dp.message(Command("help"))
         async def help_(message: Message) -> None:
-            await message.answer(HELP, reply_markup=MAIN_KB)
+            await message.answer(self.help(), reply_markup=MAIN_KB)
 
         @dp.message(Command("now"))
         @dp.message(F.text == BTN_NOW)
@@ -628,7 +635,13 @@ class LightOffBot:
 
         @dp.message(CommandStart())
         async def f_start(message: Message) -> None:
-            await message.answer(WELCOME, reply_markup=MAIN_KB)
+            subs = [s for s in self.storage.user_subscriptions(message.chat.id) if self.is_allowed(*s)]
+            if subs:  # уже користується — коротко
+                names = ", ".join(self.group_label(r, g) for r, g in subs)
+                await message.answer(f"👋 З поверненням! Ваші черги: <b>{names}</b>.\n"
+                                     "Довідка — /help", reply_markup=MAIN_KB)
+            else:
+                await message.answer(self.welcome(), reply_markup=MAIN_KB)
             await offer(message.chat.id)
 
         @dp.message(F.text == BTN_ADD)
@@ -688,6 +701,7 @@ class LightOffBot:
             BotCommand(command="stop", description="Відписатися від усього"),
             BotCommand(command="help", description="Допомога"),
         ])
+        await apply_branding(self.bot, self.storage, self.cfg.regions)
         checker = asyncio.create_task(self.checker_loop())
         if self.cfg.max_runtime > 0:
             async def stop_later() -> None:

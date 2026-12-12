@@ -391,3 +391,59 @@ def test_all_queues_of_region(tmp_path):
     assert any(isinstance(c, AnswerCallbackQuery) and c.show_alert for c in calls)
     run(fb.session.close())
     run(b.http.aclose())
+
+
+def test_branding_applied_once(tmp_path):
+    from aiogram.methods import SetMyDescription, SetMyProfilePhoto, SetMyShortDescription
+
+    from lightoff.branding import apply_branding, description, render_logo, short_description
+    from lightoff.storage import Storage
+
+    assert render_logo()[:3] == b"\xff\xd8\xff"  # JPEG
+    assert len(short_description(["odesa"])) <= 120 and "Одещини" in short_description(["odesa"])
+    assert len(description(["odesa"])) <= 512
+
+    calls = []
+
+    class FakeBot:
+        async def set_my_short_description(self, text):
+            calls.append(SetMyShortDescription(short_description=text))
+
+        async def set_my_description(self, text):
+            calls.append(SetMyDescription(description=text))
+
+        async def set_my_profile_photo(self, photo):
+            calls.append(SetMyProfilePhoto(photo=photo))
+
+    st = Storage(tmp_path / "b.db")
+    run(apply_branding(FakeBot(), st, ["odesa"]))
+    assert [type(c).__name__ for c in calls] == ["SetMyShortDescription", "SetMyDescription", "SetMyProfilePhoto"]
+    calls.clear()
+    run(apply_branding(FakeBot(), st, ["odesa"]))  # аватар не перезавантажується
+    assert [type(c).__name__ for c in calls] == ["SetMyShortDescription", "SetMyDescription"]
+
+
+def test_welcome_new_and_returning(tmp_path):
+    import re
+
+    from aiogram.methods import SendMessage
+
+    b, fb, calls, message, press = _fixed_bot(tmp_path, [("kyiv-region", "*")])
+    run(b.dp.feed_update(fb, message("/start")))
+    first = [c for c in calls if isinstance(c, SendMessage)][0].text
+    assert "Як почати" in first and "Графік на завтра" in first and "5 хвилин" in first
+    assert len(first) < 4096
+    for tag in ("b",):  # HTML-теги збалансовані
+        assert len(re.findall(f"<{tag}>", first)) == len(re.findall(f"</{tag}>", first))
+
+    run(b.dp.feed_update(fb, press("g:kyiv-region:GPV3.1")))
+    calls.clear()
+    run(b.dp.feed_update(fb, message("/start")))
+    again = [c for c in calls if isinstance(c, SendMessage)][0].text
+    assert "З поверненням" in again and "Черга 3.1" in again and "Як почати" not in again
+
+    calls.clear()
+    run(b.dp.feed_update(fb, message("/help")))
+    assert "Коли приходять повідомлення" in [c for c in calls if isinstance(c, SendMessage)][0].text
+    run(fb.session.close())
+    run(b.http.aclose())
