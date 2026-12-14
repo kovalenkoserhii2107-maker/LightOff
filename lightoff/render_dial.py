@@ -19,7 +19,11 @@ from .schedule import DAYS_UA, MONTHS_UA_GEN, OFF, ON, fmt_hours, fmt_minutes, s
 # Ореол навколо циферблата: день 06–18, сутінки 18–21 (градієнт), ніч 21–05, світанок 05–06
 SKY_DAY = (255, 196, 64)
 SKY_NIGHT = (84, 104, 172)
-SKY_DUSK = (238, 128, 96)   # захід/світанок — щоб градієнт не сірів між жовтим і синім
+SKY_DUSK = (238, 128, 96)
+# насиченіші кольори для світіння всередині кола
+INNER_DAY = (255, 182, 24)
+INNER_DUSK = (236, 98, 70)
+INNER_NIGHT = (40, 56, 132)   # захід/світанок — щоб градієнт не сірів між жовтим і синім
 ADDED = "#D7263D"        # додані години відключень
 ADDED_BAR = "#8E1220"
 REMOVED_HATCH = "#AFD9BE"  # скасовані відключення — ледь помітне зелене штрихування
@@ -175,7 +179,9 @@ def _sky_inner(size: tuple[int, int], cx: float, cy: float, r: float, fade: floa
     step = 0.5
     deg = 0.0
     while deg < 360:
-        col = _sky_color(_day_weight(deg / 15 + step / 30))
+        w = _day_weight(deg / 15 + step / 30)
+        a, b, t = (INNER_NIGHT, INNER_DUSK, w * 2) if w < 0.5 else (INNER_DUSK, INNER_DAY, w * 2 - 1)
+        col = tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
         d.pieslice(cbox, -90 + deg, -90 + deg + step + 0.6, fill=col + (255,))
         deg += step
     # радіальна прозорість: біля кільця — насичено, до центру — зникає
@@ -185,7 +191,7 @@ def _sky_inner(size: tuple[int, int], cx: float, cy: float, r: float, fade: floa
     for k in range(n + 1):
         rr = r - fade * k / n
         t = 1 - k / n
-        md.ellipse([_p(cx - rr), _p(cy - rr), _p(cx + rr), _p(cy + rr)], fill=round(235 * t ** 1.6))
+        md.ellipse([_p(cx - rr), _p(cy - rr), _p(cx + rr), _p(cy + rr)], fill=round(255 * t ** 1.15))
     layer.putalpha(mask.filter(ImageFilter.GaussianBlur(_p(2))))
     return layer
 
@@ -334,7 +340,7 @@ def render_dial(
     d.ellipse([_p(cx - inner - 2), _p(cy - inner - 2), _p(cx + inner + 2), _p(cy + inner + 2)], fill=LINE_STRONG)
     d.ellipse([_p(cx - inner), _p(cy - inner), _p(cx + inner), _p(cy + inner)], fill=BG)
     if sky == "inner":
-        glow = _sky_inner(img.size, cx, cy, inner, 64)
+        glow = _sky_inner(img.size, cx, cy, inner, 84)
         img.paste(glow, (0, 0), glow)
         d = ImageDraw.Draw(img)
 
