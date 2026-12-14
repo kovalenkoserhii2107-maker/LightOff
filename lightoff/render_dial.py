@@ -9,12 +9,20 @@ import io
 import math
 from datetime import date
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from .render import (
     BG, BLOCK, BLOCK_BAR, GRID_BG, INK, LINE, LINE_STRONG, MUTED, PILL, PILL_TEXT, SUB, draw_icon, font,
 )
 from .schedule import DAYS_UA, MONTHS_UA_GEN, OFF, ON, fmt_hours, fmt_minutes, slots_to_intervals, total_hours
+
+# Ореол навколо циферблата: день 06–18, сутінки 18–21 (градієнт), ніч 21–05, світанок 05–06
+SKY_DAY = (255, 196, 64)
+SKY_NIGHT = (84, 104, 172)
+ADDED = "#D7263D"        # додані години відключень
+ADDED_BAR = "#8E1220"
+REMOVED_HATCH = "#AFD9BE"  # скасовані відключення — ледь помітне зелене штрихування
+GOOD = "#1E8E4E"
 
 S = 2  # малюємо у 2x і зменшуємо — так краї кола згладжені
 W = 1080
@@ -92,12 +100,107 @@ def _draw_time_marks(d: ImageDraw.ImageDraw, cx: float, cy: float, r_out: float,
         _text(d, (x, y), label, mf, "#FFFFFF" if is_start else PILL_TEXT, anchor="mm")
 
 
-def render_dial(day: date, group_name: str, slots: str, updated: str | None, region_name: str | None = None) -> bytes:
+def _day_weight(hour: float) -> float:
+    """1 — день, 0 — ніч, між ними плавний перехід."""
+    def smooth(t: float) -> float:
+        t = min(1.0, max(0.0, t))
+        return t * t * (3 - 2 * t)
+    if 6 <= hour < 18:
+        return 1.0
+    if 18 <= hour < 21:
+        return 1 - smooth((hour - 18) / 3)
+    if 5 <= hour < 6:
+        return smooth(hour - 5)
+    return 0.0
+
+
+def _sky_halo(size: tuple[int, int], cx: float, cy: float, r0: float, r1: float) -> Image.Image:
+    """М'який кольоровий ореол по зовнішньому краю кільця (шар RGBA)."""
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    box = [_p(cx - r1), _p(cy - r1), _p(cx + r1), _p(cy + r1)]
+    step = 0.5
+    deg = 0.0
+    while deg < 360:
+        hour = deg / 15
+        w = _day_weight(hour + step / 30)
+        col = tuple(round(SKY_NIGHT[i] + (SKY_DAY[i] - SKY_NIGHT[i]) * w) for i in range(3))
+        alpha = round(105 + (125 - 105) * w)
+        d.arc(box, -90 + deg, -90 + deg + step + 0.6, fill=col + (alpha,), width=_p(r1 - r0))
+        deg += step
+    return layer.filter(ImageFilter.GaussianBlur(_p(9)))
+
+
+def _runs(flags: list[bool]) -> list[tuple[int, int]]:
+    """Відрізки підряд True серед 48 слотів."""
+    runs, start = [], None
+    for k, f in enumerate(flags + [False]):
+        if f and start is None:
+            start = k
+        elif not f and start is not None:
+            runs.append((start, k))
+            start = None
+    return runs
+
+
+def _hatch_ring(img: Image.Image, cx: float, cy: float, r_out: float, thick: float, runs, color: str) -> None:
+    """Штрихування ділянок кільця (скасовані відключення)."""
+    mask = Image.new("L", img.size, 0)
+    md = ImageDraw.Draw(mask)
+    box = [_p(cx - r_out), _p(cy - r_out), _p(cx + r_out), _p(cy + r_out)]
+    for a, b in runs:
+        md.arc(box, -90 + a * 7.5, -90 + b * 7.5, fill=255, width=_p(thick))
+    hatch = Image.new("RGB", img.size, GRID_BG)
+    hd = ImageDraw.Draw(hatch)
+    step = _p(14)
+    for x in range(-img.size[1], img.size[0], step):
+        hd.line([(x, img.size[1]), (x + img.size[1], 0)], fill=color, width=_p(4))
+    img.paste(hatch, (0, 0), mask)
+
+
+def _plus(d: ImageDraw.ImageDraw, x: float, y: float, size: float, fill: str, width: float = 5) -> None:
+    h = size / 2
+    d.line([(_p(x - h), _p(y)), (_p(x + h), _p(y))], fill=fill, width=_p(width))
+    d.line([(_p(x), _p(y - h)), (_p(x), _p(y + h))], fill=fill, width=_p(width))
+
+
+def _sun(d: ImageDraw.ImageDraw, x: float, y: float, r: float) -> None:
+    col = tuple(SKY_DAY)
+    d.ellipse([_p(x - r * 0.5), _p(y - r * 0.5), _p(x + r * 0.5), _p(y + r * 0.5)], fill=col)
+    for k in range(8):
+        a = math.radians(k * 45)
+        d.line([(_p(x + r * 0.72 * math.cos(a)), _p(y + r * 0.72 * math.sin(a))),
+                (_p(x + r * math.cos(a)), _p(y + r * math.sin(a)))], fill=col, width=_p(2.5))
+
+
+def _moon(d: ImageDraw.ImageDraw, x: float, y: float, r: float, bg: str) -> None:
+    d.ellipse([_p(x - r), _p(y - r), _p(x + r), _p(y + r)], fill=tuple(SKY_NIGHT))
+    o = r * 0.55
+    d.ellipse([_p(x - r + o), _p(y - r - o * 0.35), _p(x + r + o), _p(y + r - o * 0.35)], fill=bg)
+
+
+def render_dial(
+    day: date, group_name: str, slots: str, updated: str | None, region_name: str | None = None,
+    old_slots: str | None = None,
+) -> bytes:
     intervals = slots_to_intervals(slots)
-    rows = max(1, math.ceil(len(intervals) / 2))
+    # Що змінилось порівняно з попереднім графіком
+    if old_slots and len(old_slots) == len(slots):
+        added = [n == OFF and o != OFF for n, o in zip(slots, old_slots)]
+        removed = [n != OFF and o == OFF for n, o in zip(slots, old_slots)]
+    else:
+        added = removed = [False] * len(slots)
+    added_runs, removed_runs = _runs(added), _runs(removed)
+    removed_iv = slots_to_intervals("".join(OFF if f else ON for f in removed))
+    changed = bool(added_runs or removed_runs)
+
+    cards = [(iv, False) for iv in intervals] + [(iv, True) for iv in removed_iv]
+    cards.sort(key=lambda c: c[0].start)
+    rows = max(1, math.ceil(len(cards) / 2))
     list_top = 1096
     row_h = 104
-    H = list_top + rows * row_h + 92
+    legend_h = 48
+    H = list_top + rows * row_h + legend_h + 92
 
     img = Image.new("RGB", (_p(W), _p(H)), BG)
     d = ImageDraw.Draw(img)
@@ -117,11 +220,21 @@ def render_dial(day: date, group_name: str, slots: str, updated: str | None, reg
     # у Pillow товста дуга малюється всередину від рамки, тому рамка — по зовнішньому радіусу
     box = [_p(cx - r_out), _p(cy - r_out), _p(cx + r_out), _p(cy + r_out)]
 
+    # ореол день/ніч під кільцем
+    halo = _sky_halo(img.size, cx, cy, r_out - 10, r_out + 26)
+    img.paste(halo, (0, 0), halo)
+    d = ImageDraw.Draw(img)
+
     # біла доріжка з рамкою
     d.ellipse([_p(cx - r_out - 2), _p(cy - r_out - 2), _p(cx + r_out + 2), _p(cy + r_out + 2)], fill=LINE_STRONG)
     d.ellipse([_p(cx - r_out), _p(cy - r_out), _p(cx + r_out), _p(cy + r_out)], fill=GRID_BG)
 
-    # відключення: темна дуга + червона смуга по внутрішньому краю
+    # скасовані відключення — ледь помітне штрихування на білій доріжці
+    if removed_runs:
+        _hatch_ring(img, cx, cy, r_out, thick, removed_runs, REMOVED_HATCH)
+        d = ImageDraw.Draw(img)
+
+    # відключення: темна дуга + червона смуга по внутрішньому краю; додані — червоні
     bar = 10
     rb = r_in + bar
     box_bar = [_p(cx - rb), _p(cy - rb), _p(cx + rb), _p(cy + rb)]
@@ -134,6 +247,9 @@ def render_dial(day: date, group_name: str, slots: str, updated: str | None, reg
             a0, a1 = -90, 270
         d.arc(box, a0, a1, fill=BLOCK, width=_p(thick))
         d.arc(box_bar, a0, a1, fill=BLOCK_BAR, width=_p(bar))
+    for a, b in added_runs:
+        d.arc(box, -90 + a * 7.5, -90 + b * 7.5, fill=ADDED, width=_p(thick))
+        d.arc(box_bar, -90 + a * 7.5, -90 + b * 7.5, fill=ADDED_BAR, width=_p(bar))
 
     # годинні поділки поперек кільця — щоб години легко рахувати
     for h in range(24):
@@ -144,6 +260,11 @@ def render_dial(day: date, group_name: str, slots: str, updated: str | None, reg
             [(_p(cx + (r_in + 1) * c), _p(cy + (r_in + 1) * s)), (_p(cx + (r_out - 1) * c), _p(cy + (r_out - 1) * s))],
             fill=LINE_STRONG if major else LINE, width=_p(3 if major else 2),
         )
+
+    # «+» посередині кожної доданої ділянки
+    for a, b in added_runs:
+        ang = math.radians(-90 + (a + b) / 2 * 7.5)
+        _plus(d, cx + (R + 4) * math.cos(ang), cy + (R + 4) * math.sin(ang), 26 if b - a > 1 else 20, "#FFFFFF")
 
     # внутрішнє коло
     inner = r_in - 4
@@ -171,30 +292,87 @@ def render_dial(day: date, group_name: str, slots: str, updated: str | None, reg
         _text(d, (cx, cy - 98), "без світла", _f("bold", 32), SUB, anchor="mm")
         _text(d, (cx, cy), fmt_hours(off), _f("black", 140), INK, anchor="mm")
         _text(d, (cx, cy + 90), "годин", _f("bold", 32), SUB, anchor="mm")
-        _text(d, (cx, cy + 146), f"{fmt_hours(total_hours(slots, ON))} год зі світлом", _f("medium", 24), MUTED, anchor="mm")
     else:
-        _text(d, (cx, cy - 26), "Світло", _f("black", 68), "#1E8E4E", anchor="mm")
+        _text(d, (cx, cy - 26), "Світло", _f("black", 68), GOOD, anchor="mm")
         _text(d, (cx, cy + 44), "весь день", _f("black", 52), INK, anchor="mm")
+    delta = off - total_hours(old_slots, OFF) if changed else 0
+    if delta:
+        word = "більше" if delta > 0 else "менше"
+        _text(d, (cx, cy + (146 if intervals else 112)), f"на {fmt_hours(abs(delta))} год {word}", _f("black", 26),
+              ADDED if delta > 0 else GOOD, anchor="mm")
+    elif intervals:
+        _text(d, (cx, cy + 146), f"{fmt_hours(total_hours(slots, ON))} год зі світлом", _f("medium", 24), MUTED, anchor="mm")
 
-    # --- Інтервали: як блоки на основній картинці
-    if intervals:
+    # --- Інтервали: як блоки на основній картинці (+ скасовані — бліді, закреслені)
+    if cards:
         col_w = (W - 40 * 2 - 24) / 2
-        for k, iv in enumerate(intervals):
+        for k, (iv, gone) in enumerate(cards):
             col, row = k % 2, k // 2
             x0 = 40 + col * (col_w + 24)
             y0 = list_top + row * row_h
-            d.rounded_rectangle([_p(x0), _p(y0), _p(x0 + col_w), _p(y0 + 84)], radius=_p(12), fill=BLOCK)
-            d.rectangle([_p(x0), _p(y0), _p(x0 + 9), _p(y0 + 84)], fill=BLOCK_BAR)
+            x1 = x0 + col_w
+            if gone:
+                d.rounded_rectangle([_p(x0), _p(y0), _p(x1), _p(y0 + 84)], radius=_p(12), fill="#EEF6F1",
+                                    outline=REMOVED_HATCH, width=_p(2))
+                lf = _f("black", 34)
+                _text(d, (x0 + 30, y0 + 42), iv.label(), lf, "#8FA79A", anchor="lm")
+                tw = _text_w(d, iv.label(), lf)
+                d.line([(_p(x0 + 26), _p(y0 + 44)), (_p(x0 + 34 + tw), _p(y0 + 44))], fill="#8FA79A", width=_p(3))
+                tag = "скасовано"
+                tf = _f("bold", 22)
+                pw = _text_w(d, tag, tf) + 28
+                d.rounded_rectangle([_p(x1 - 16 - pw), _p(y0 + 23), _p(x1 - 16), _p(y0 + 61)], radius=_p(19), fill="#D5EDDF")
+                _text(d, (x1 - 16 - pw / 2, y0 + 42), tag, tf, GOOD, anchor="mm")
+                continue
+            new_min = sum(30 for k2 in range(iv.start // 30, iv.end // 30) if k2 < len(added) and added[k2])
+            d.rounded_rectangle([_p(x0), _p(y0), _p(x1), _p(y0 + 84)], radius=_p(12), fill=BLOCK)
+            d.rectangle([_p(x0), _p(y0), _p(x0 + 9), _p(y0 + 84)], fill=ADDED if new_min else BLOCK_BAR)
             _text(d, (x0 + 30, y0 + 42), iv.label(), _f("black", 34), "#FFFFFF", anchor="lm")
             dur = f"{fmt_hours(iv.hours)} год"
             df = _f("bold", 24)
             pw = _text_w(d, dur, df) + 32
-            px1 = x0 + col_w - 16
+            px1 = x1 - 16
             d.rounded_rectangle([_p(px1 - pw), _p(y0 + 22), _p(px1), _p(y0 + 62)], radius=_p(20), fill=PILL)
             _text(d, (px1 - pw / 2, y0 + 42), dur, df, PILL_TEXT, anchor="mm")
+            if new_min:
+                d.rounded_rectangle([_p(x0), _p(y0), _p(x1), _p(y0 + 84)], radius=_p(12), outline=ADDED, width=_p(3))
+                tag = "+" + (f"{fmt_hours(new_min / 60)} год" if new_min < iv.end - iv.start else "нове")
+                tf = _f("black", 21)
+                tw = _text_w(d, tag, tf) + 24
+                d.rounded_rectangle([_p(x1 - 14 - tw), _p(y0 - 13), _p(x1 - 14), _p(y0 + 15)], radius=_p(14), fill=ADDED)
+                _text(d, (x1 - 14 - tw / 2, y0 + 1), tag, tf, "#FFFFFF", anchor="mm")
     else:
         d.rounded_rectangle([_p(40), _p(list_top), _p(W - 40), _p(list_top + 84)], radius=_p(12), fill="#E6F5EC")
-        _text(d, (W / 2, list_top + 42), "Відключень не заплановано", _f("black", 34), "#1E8E4E", anchor="mm")
+        _text(d, (W / 2, list_top + 42), "Відключень не заплановано", _f("black", 34), GOOD, anchor="mm")
+
+    # --- Легенда: день/ніч зліва, зміни — справа
+    ly = list_top + rows * row_h + 18
+    lf = _f("medium", 22)
+    _sun(d, 52, ly, 13)
+    _text(d, (74, ly), "день", lf, MUTED, anchor="lm")
+    mx = 74 + _text_w(d, "день", lf) + 34
+    _moon(d, mx, ly, 10, BG)
+    _text(d, (mx + 20, ly), "ніч", lf, MUTED, anchor="lm")
+    if changed:
+        lx = W - 40
+        items = []
+        if removed_runs:
+            items.append(("скасовано", "hatch"))
+        if added_runs:
+            items.append(("додано", ADDED))
+        for label, fill in items:
+            tw = _text_w(d, label, lf)
+            _text(d, (lx, ly), label, lf, MUTED, anchor="rm")
+            sw = [_p(lx - tw - 34), _p(ly - 11), _p(lx - tw - 10), _p(ly + 11)]
+            if fill == "hatch":
+                d.rounded_rectangle(sw, radius=_p(5), fill="#EEF6F1", outline=REMOVED_HATCH, width=_p(2))
+                for t in (-6, 0, 6):
+                    xm = lx - tw - 22 + t
+                    d.line([(_p(xm - 5), _p(ly + 8)), (_p(xm + 5), _p(ly - 8))], fill=REMOVED_HATCH, width=_p(2.5))
+            else:
+                d.rounded_rectangle(sw, radius=_p(5), fill=fill)
+                _plus(d, lx - tw - 22, ly, 12, "#FFFFFF", 3)
+            lx -= tw + 60
 
     # --- Підвал
     fy = H - 52
@@ -202,7 +380,6 @@ def render_dial(day: date, group_name: str, slots: str, updated: str | None, reg
         _text(d, (40, fy), f"Оновлено ДТЕК: {updated}", _f("medium", 22), MUTED, anchor="lm")
     lx = W - 40
     for label, fill in (("відключення", BLOCK), ("світло є", GRID_BG)):
-        lf = _f("medium", 22)
         tw = _text_w(d, label, lf)
         _text(d, (lx, fy), label, lf, MUTED, anchor="rm")
         d.rounded_rectangle([_p(lx - tw - 32), _p(fy - 10), _p(lx - tw - 12), _p(fy + 10)],
