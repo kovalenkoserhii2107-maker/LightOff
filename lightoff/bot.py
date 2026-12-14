@@ -32,6 +32,7 @@ from .branding import apply_branding, area_genitive
 from .messages import ADMIN_HELP, CHANGED, CURRENT, NEW, help_text, schedule_text, welcome_text
 from .render import render_schedule
 from .render_dial import render_dial
+from .sun import DEFAULT_COORDS, REGION_COORDS
 from .schedule import RegionData, parse_payload, short_update
 from .storage import Storage
 
@@ -39,7 +40,7 @@ log = logging.getLogger("lightoff")
 _RAW_GITHUB = re.compile(r"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+?)(?:\?.*)?$")
 
 # Збільшуйте, коли змінюється вигляд картинки, — щоб не надсилати старі закешовані фото
-RENDER_VERSION = 2
+RENDER_VERSION = 3
 
 BTN_NOW = "📅 Графік"
 BTN_ADD = "➕ Додати чергу"
@@ -292,13 +293,21 @@ class LightOffBot:
         updated = short_update(updated_raw)
 
         style = self.cfg.image_style
-        key = f"{day.isoformat()}:{region}:{group}:" + hashlib.sha1(f"{slots}|{updated}|{style}|{RENDER_VERSION}".encode()).hexdigest()[:16]
+        # на картинці «Зміни» позначаємо додані/скасовані години — тож попередній графік входить у ключ кешу
+        prev = old_slots if kind == CHANGED else None
+        key = f"{day.isoformat()}:{region}:{group}:" + hashlib.sha1(
+            f"{slots}|{prev}|{updated}|{style}|{RENDER_VERSION}".encode()).hexdigest()[:16]
         file_id = self.storage.get_photo(key)
         if file_id:
             photo = file_id
         else:
-            render = render_dial if style == "dial" else render_schedule
-            png = await asyncio.to_thread(render, day, group_name, slots, updated, self.region_name(region))
+            if style == "dial":
+                png = await asyncio.to_thread(
+                    render_dial, day, group_name, slots, updated, self.region_name(region),
+                    old_slots=prev, coords=REGION_COORDS.get(region, DEFAULT_COORDS),
+                )
+            else:
+                png = await asyncio.to_thread(render_schedule, day, group_name, slots, updated, self.region_name(region))
             photo = BufferedInputFile(png, filename=f"{group}_{day.isoformat()}.png")
 
         msg = await self._call(chat_id, lambda: self.bot.send_photo(chat_id, photo))

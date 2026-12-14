@@ -460,3 +460,44 @@ def test_sun_times_odesa():
     assert abs(rise - (5 * 60 + 5)) <= 4 and abs(sett - (20 * 60 + 54)) <= 4
     w = day_weight_fn(_date(2026, 12, 15))
     assert w(12) == 1.0 and w(0) == 0.0 and 0 < w(16.4) < 1
+
+
+def test_restart_with_new_version_sends_nothing(bot, monkeypatch):
+    """Оновлення бота: та сама база й ті самі дані — жодних повторних розсилок; зміни — новий формат."""
+    import lightoff.bot as botmod
+    from lightoff.bot import LightOffBot
+
+    bot.cfg.image_style = "dial"
+    bot.cfg.broadcast_tag = "already-sent"
+    bot.storage.subscribe(111, "kyiv-region", "GPV1.1")
+    run(bot.check_all())  # початковий стан
+    bot.storage.set_meta("broadcast_tag", "already-sent")
+    bot.storage.commit()
+
+    # «нова версія» на тій самій базі
+    b2 = LightOffBot(bot.cfg)
+    b2.now, b2.raw, b2.fake = bot.now, bot.raw, FakeTelegram()
+    b2.bot = b2.fake
+
+    async def fake_fetch(region):
+        data = parse_payload(region, json.dumps(b2.raw), TZ)
+        b2.cache[region] = data
+        return data
+
+    b2.fetch = fake_fetch
+    calls = []
+    real = botmod.render_dial
+    monkeypatch.setattr(botmod, "render_dial", lambda *a, **kw: calls.append(kw) or real(*a, **kw))
+
+    run(b2.check_all())
+    run(b2.migrate_to_fixed())
+    run(b2.startup_broadcast())
+    assert b2.fake.sent == []
+
+    data = b2.raw["fact"]["data"]
+    today_ts = next(iter(data))
+    old = hours_to_slots(data[today_ts]["GPV1.1"])
+    data[today_ts]["GPV1.1"] = hours(off=(3, 4, 5, 20))
+    run(b2.check_all())
+    assert [m if m == "photo" else "text" for _, m in b2.fake.sent] == ["photo", "text"]
+    assert calls and calls[-1]["old_slots"] == old
