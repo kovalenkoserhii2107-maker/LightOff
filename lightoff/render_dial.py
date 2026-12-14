@@ -19,6 +19,7 @@ from .schedule import DAYS_UA, MONTHS_UA_GEN, OFF, ON, fmt_hours, fmt_minutes, s
 # Ореол навколо циферблата: день 06–18, сутінки 18–21 (градієнт), ніч 21–05, світанок 05–06
 SKY_DAY = (255, 196, 64)
 SKY_NIGHT = (84, 104, 172)
+SKY_DUSK = (238, 128, 96)   # захід/світанок — щоб градієнт не сірів між жовтим і синім
 ADDED = "#D7263D"        # додані години відключень
 ADDED_BAR = "#8E1220"
 REMOVED_HATCH = "#AFD9BE"  # скасовані відключення — ледь помітне зелене штрихування
@@ -114,6 +115,12 @@ def _day_weight(hour: float) -> float:
     return 0.0
 
 
+def _sky_color(w: float) -> tuple[int, int, int]:
+    """Колір неба: ніч (0) → захід (0.5) → день (1)."""
+    a, b, t = (SKY_NIGHT, SKY_DUSK, w * 2) if w < 0.5 else (SKY_DUSK, SKY_DAY, w * 2 - 1)
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
 def _sky_halo(size: tuple[int, int], cx: float, cy: float, r0: float, r1: float) -> Image.Image:
     """М'який кольоровий ореол по зовнішньому краю кільця (шар RGBA)."""
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
@@ -124,11 +131,11 @@ def _sky_halo(size: tuple[int, int], cx: float, cy: float, r0: float, r1: float)
     while deg < 360:
         hour = deg / 15
         w = _day_weight(hour + step / 30)
-        col = tuple(round(SKY_NIGHT[i] + (SKY_DAY[i] - SKY_NIGHT[i]) * w) for i in range(3))
-        alpha = round(105 + (125 - 105) * w)
+        col = _sky_color(w)
+        alpha = round(175 + (200 - 175) * w)
         d.arc(box, -90 + deg, -90 + deg + step + 0.6, fill=col + (alpha,), width=_p(r1 - r0))
         deg += step
-    return layer.filter(ImageFilter.GaussianBlur(_p(9)))
+    return layer.filter(ImageFilter.GaussianBlur(_p(7)))
 
 
 def _runs(flags: list[bool]) -> list[tuple[int, int]]:
@@ -221,7 +228,7 @@ def render_dial(
     box = [_p(cx - r_out), _p(cy - r_out), _p(cx + r_out), _p(cy + r_out)]
 
     # ореол день/ніч під кільцем
-    halo = _sky_halo(img.size, cx, cy, r_out - 10, r_out + 26)
+    halo = _sky_halo(img.size, cx, cy, r_out - 10, r_out + 30)
     img.paste(halo, (0, 0), halo)
     d = ImageDraw.Draw(img)
 
