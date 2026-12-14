@@ -8,15 +8,17 @@ from __future__ import annotations
 import io
 import math
 from datetime import date
+from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFilter
 
 from .render import (
     BG, BLOCK, BLOCK_BAR, GRID_BG, INK, LINE, LINE_STRONG, MUTED, PILL, PILL_TEXT, SUB, draw_icon, font,
 )
+from .sun import DEFAULT_COORDS, day_weight_fn, sun_times
 from .schedule import DAYS_UA, MONTHS_UA_GEN, OFF, ON, fmt_hours, fmt_minutes, slots_to_intervals, total_hours
 
-# Ореол навколо циферблата: день 06–18, сутінки 18–21 (градієнт), ніч 21–05, світанок 05–06
+# Підсвічування дня/ночі: кольори неба; межі — за реальним сходом/заходом сонця (lightoff/sun.py)
 SKY_DAY = (255, 196, 64)
 SKY_NIGHT = (84, 104, 172)
 SKY_DUSK = (238, 128, 96)
@@ -105,27 +107,13 @@ def _draw_time_marks(d: ImageDraw.ImageDraw, cx: float, cy: float, r_out: float,
         _text(d, (x, y), label, mf, "#FFFFFF" if is_start else PILL_TEXT, anchor="mm")
 
 
-def _day_weight(hour: float) -> float:
-    """1 — день, 0 — ніч, між ними плавний перехід."""
-    def smooth(t: float) -> float:
-        t = min(1.0, max(0.0, t))
-        return t * t * (3 - 2 * t)
-    if 6 <= hour < 18:
-        return 1.0
-    if 18 <= hour < 21:
-        return 1 - smooth((hour - 18) / 3)
-    if 5 <= hour < 6:
-        return smooth(hour - 5)
-    return 0.0
-
-
 def _sky_color(w: float) -> tuple[int, int, int]:
     """Колір неба: ніч (0) → захід (0.5) → день (1)."""
     a, b, t = (SKY_NIGHT, SKY_DUSK, w * 2) if w < 0.5 else (SKY_DUSK, SKY_DAY, w * 2 - 1)
     return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def _sky_halo(size: tuple[int, int], cx: float, cy: float, r0: float, r1: float) -> Image.Image:
+def _sky_halo(weight: Callable[[float], float], size: tuple[int, int], cx: float, cy: float, r0: float, r1: float) -> Image.Image:
     """М'який кольоровий ореол по зовнішньому краю кільця (шар RGBA)."""
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
@@ -134,7 +122,7 @@ def _sky_halo(size: tuple[int, int], cx: float, cy: float, r0: float, r1: float)
     deg = 0.0
     while deg < 360:
         hour = deg / 15
-        w = _day_weight(hour + step / 30)
+        w = weight(hour + step / 30)
         col = _sky_color(w)
         alpha = round(175 + (200 - 175) * w)
         d.arc(box, -90 + deg, -90 + deg + step + 0.6, fill=col + (alpha,), width=_p(r1 - r0))
@@ -142,7 +130,7 @@ def _sky_halo(size: tuple[int, int], cx: float, cy: float, r0: float, r1: float)
     return layer.filter(ImageFilter.GaussianBlur(_p(7)))
 
 
-def _sky_disc(size: tuple[int, int], cx: float, cy: float, r: float) -> Image.Image:
+def _sky_disc(weight: Callable[[float], float], size: tuple[int, int], cx: float, cy: float, r: float) -> Image.Image:
     """Варіант «небо»: м'який диск за циферблатом — світлий удень, темно-синій уночі, із зірками."""
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
@@ -153,7 +141,7 @@ def _sky_disc(size: tuple[int, int], cx: float, cy: float, r: float) -> Image.Im
     step = 0.5
     deg = 0.0
     while deg < 360:
-        w = _day_weight(deg / 15 + step / 30)
+        w = weight(deg / 15 + step / 30)
         a, b, t = (night, dusk, w * 2) if w < 0.5 else (dusk, day, w * 2 - 1)
         col = tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
         d.pieslice(cbox, -90 + deg, -90 + deg + step + 0.6, fill=col + (255,))
@@ -170,7 +158,7 @@ def _sky_disc(size: tuple[int, int], cx: float, cy: float, r: float) -> Image.Im
     return layer
 
 
-def _sky_inner(size: tuple[int, int], cx: float, cy: float, r: float, fade: float) -> Image.Image:
+def _sky_inner(weight: Callable[[float], float], size: tuple[int, int], cx: float, cy: float, r: float, fade: float) -> Image.Image:
     """Варіант «всередині»: колір неба по внутрішньому краю кільця, що м'яко тане до центру."""
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
@@ -179,7 +167,7 @@ def _sky_inner(size: tuple[int, int], cx: float, cy: float, r: float, fade: floa
     step = 0.5
     deg = 0.0
     while deg < 360:
-        w = _day_weight(deg / 15 + step / 30)
+        w = weight(deg / 15 + step / 30)
         a, b, t = (INNER_NIGHT, INNER_DUSK, w * 2) if w < 0.5 else (INNER_DUSK, INNER_DAY, w * 2 - 1)
         col = tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
         d.pieslice(cbox, -90 + deg, -90 + deg + step + 0.6, fill=col + (255,))
@@ -246,8 +234,10 @@ def _moon(d: ImageDraw.ImageDraw, x: float, y: float, r: float, bg: str) -> None
 
 def render_dial(
     day: date, group_name: str, slots: str, updated: str | None, region_name: str | None = None,
-    old_slots: str | None = None, sky: str = "halo",
+    old_slots: str | None = None, sky: str = "halo", coords: tuple[float, float] = DEFAULT_COORDS,
 ) -> bytes:
+    # день/ніч — за реальною висотою сонця цього дня (схід, захід, сутінки)
+    weight = day_weight_fn(day, coords)
     intervals = slots_to_intervals(slots)
     # Що змінилось порівняно з попереднім графіком
     if old_slots and len(old_slots) == len(slots):
@@ -287,10 +277,10 @@ def render_dial(
 
     # ореол день/ніч під кільцем
     if sky == "disc":
-        disc = _sky_disc(img.size, cx, cy, r_out + 78)
+        disc = _sky_disc(weight, img.size, cx, cy, r_out + 78)
         img.paste(disc, (0, 0), disc)
     elif sky == "halo":
-        halo = _sky_halo(img.size, cx, cy, r_out - 10, r_out + 30)
+        halo = _sky_halo(weight, img.size, cx, cy, r_out - 10, r_out + 30)
         img.paste(halo, (0, 0), halo)
     d = ImageDraw.Draw(img)
 
@@ -340,7 +330,7 @@ def render_dial(
     d.ellipse([_p(cx - inner - 2), _p(cy - inner - 2), _p(cx + inner + 2), _p(cy + inner + 2)], fill=LINE_STRONG)
     d.ellipse([_p(cx - inner), _p(cy - inner), _p(cx + inner), _p(cy + inner)], fill=BG)
     if sky == "inner":
-        glow = _sky_inner(img.size, cx, cy, inner, 84)
+        glow = _sky_inner(weight, img.size, cx, cy, inner, 84)
         img.paste(glow, (0, 0), glow)
         d = ImageDraw.Draw(img)
 
@@ -355,7 +345,7 @@ def render_dial(
         _text(
             d, (cx + rl * math.cos(ang), cy + rl * math.sin(ang)), f"{h:02d}",
             _f("black" if major else "bold", 34 if major else 28),
-            ("#FFFFFF" if major else "#E4E9F5") if sky == "disc" and _day_weight(h) < 0.5 else (INK if major else SUB),
+            ("#FFFFFF" if major else "#E4E9F5") if sky == "disc" and weight(h) < 0.5 else (INK if major else SUB),
             anchor="mm",
         )
 
@@ -423,11 +413,13 @@ def render_dial(
     # --- Легенда: день/ніч зліва, зміни — справа
     ly = list_top + rows * row_h + 18
     lf = _f("medium", 22)
+    st = sun_times(day, coords)
+    day_label, night_label = (f"схід {fmt_minutes(st[0])}", f"захід {fmt_minutes(st[1])}") if st else ("день", "ніч")
     _sun(d, 52, ly, 13)
-    _text(d, (74, ly), "день", lf, MUTED, anchor="lm")
-    mx = 74 + _text_w(d, "день", lf) + 34
+    _text(d, (74, ly), day_label, lf, MUTED, anchor="lm")
+    mx = 74 + _text_w(d, day_label, lf) + 34
     _moon(d, mx, ly, 10, BG)
-    _text(d, (mx + 20, ly), "ніч", lf, MUTED, anchor="lm")
+    _text(d, (mx + 20, ly), night_label, lf, MUTED, anchor="lm")
     if changed:
         lx = W - 40
         items = []

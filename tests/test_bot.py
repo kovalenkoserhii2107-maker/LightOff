@@ -447,3 +447,16 @@ def test_welcome_new_and_returning(tmp_path):
     assert "Коли приходять повідомлення" in [c for c in calls if isinstance(c, SendMessage)][0].text
     run(fb.session.close())
     run(b.http.aclose())
+
+
+def test_sun_times_odesa():
+    from datetime import date as _date
+
+    from lightoff.sun import day_weight_fn, sun_times
+
+    rise, sett = sun_times(_date(2026, 12, 15))
+    assert abs(rise - (7 * 60 + 35)) <= 4 and abs(sett - (16 * 60 + 11)) <= 4
+    rise, sett = sun_times(_date(2026, 6, 21))  # літній час (UTC+3)
+    assert abs(rise - (5 * 60 + 5)) <= 4 and abs(sett - (20 * 60 + 54)) <= 4
+    w = day_weight_fn(_date(2026, 12, 15))
+    assert w(12) == 1.0 and w(0) == 0.0 and 0 < w(16.4) < 1
