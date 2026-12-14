@@ -138,6 +138,34 @@ def _sky_halo(size: tuple[int, int], cx: float, cy: float, r0: float, r1: float)
     return layer.filter(ImageFilter.GaussianBlur(_p(7)))
 
 
+def _sky_disc(size: tuple[int, int], cx: float, cy: float, r: float) -> Image.Image:
+    """Варіант «небо»: м'який диск за циферблатом — світлий удень, темно-синій уночі, із зірками."""
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    box = [_p(cx - r), _p(cy - r), _p(cx + r), _p(cy + r)]
+    rc = r + 30  # колір малюємо ширше за маску, щоб розмитий край не темнів
+    cbox = [_p(cx - rc), _p(cy - rc), _p(cx + rc), _p(cy + rc)]
+    day, dusk, night = (255, 233, 168), (246, 170, 132), (52, 66, 118)
+    step = 0.5
+    deg = 0.0
+    while deg < 360:
+        w = _day_weight(deg / 15 + step / 30)
+        a, b, t = (night, dusk, w * 2) if w < 0.5 else (dusk, day, w * 2 - 1)
+        col = tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+        d.pieslice(cbox, -90 + deg, -90 + deg + step + 0.6, fill=col + (255,))
+        deg += step
+    # зірки в нічній частині
+    for hour, rr, sz in ((22.6, 1.09, 3), (23.6, 1.17, 2.5), (0.5, 1.10, 2.5), (1.6, 1.18, 3), (2.5, 1.09, 2),
+                         (3.4, 1.17, 3), (4.3, 1.10, 2.5), (21.7, 1.17, 2.5)):
+        ang = math.radians(-90 + hour * 15)
+        x, y = cx + (r / 1.22) * rr * math.cos(ang), cy + (r / 1.22) * rr * math.sin(ang)
+        d.ellipse([_p(x - sz), _p(y - sz), _p(x + sz), _p(y + sz)], fill=(255, 255, 255, 200))
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).ellipse(box, fill=255)
+    layer.putalpha(mask.filter(ImageFilter.GaussianBlur(_p(6))))
+    return layer
+
+
 def _runs(flags: list[bool]) -> list[tuple[int, int]]:
     """Відрізки підряд True серед 48 слотів."""
     runs, start = [], None
@@ -188,7 +216,7 @@ def _moon(d: ImageDraw.ImageDraw, x: float, y: float, r: float, bg: str) -> None
 
 def render_dial(
     day: date, group_name: str, slots: str, updated: str | None, region_name: str | None = None,
-    old_slots: str | None = None,
+    old_slots: str | None = None, sky: str = "halo",
 ) -> bytes:
     intervals = slots_to_intervals(slots)
     # Що змінилось порівняно з попереднім графіком
@@ -228,8 +256,12 @@ def render_dial(
     box = [_p(cx - r_out), _p(cy - r_out), _p(cx + r_out), _p(cy + r_out)]
 
     # ореол день/ніч під кільцем
-    halo = _sky_halo(img.size, cx, cy, r_out - 10, r_out + 30)
-    img.paste(halo, (0, 0), halo)
+    if sky == "disc":
+        disc = _sky_disc(img.size, cx, cy, r_out + 78)
+        img.paste(disc, (0, 0), disc)
+    else:
+        halo = _sky_halo(img.size, cx, cy, r_out - 10, r_out + 30)
+        img.paste(halo, (0, 0), halo)
     d = ImageDraw.Draw(img)
 
     # біла доріжка з рамкою
@@ -288,7 +320,9 @@ def render_dial(
         rl = r_out + (40 if major else 34)
         _text(
             d, (cx + rl * math.cos(ang), cy + rl * math.sin(ang)), f"{h:02d}",
-            _f("black" if major else "bold", 34 if major else 28), INK if major else SUB, anchor="mm",
+            _f("black" if major else "bold", 34 if major else 28),
+            ("#FFFFFF" if major else "#E4E9F5") if sky == "disc" and _day_weight(h) < 0.5 else (INK if major else SUB),
+            anchor="mm",
         )
 
     # точний час початку/кінця відключень — плашки на місці підписів годин
