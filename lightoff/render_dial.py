@@ -166,6 +166,30 @@ def _sky_disc(size: tuple[int, int], cx: float, cy: float, r: float) -> Image.Im
     return layer
 
 
+def _sky_inner(size: tuple[int, int], cx: float, cy: float, r: float, fade: float) -> Image.Image:
+    """Варіант «всередині»: колір неба по внутрішньому краю кільця, що м'яко тане до центру."""
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    rc = r + 20
+    cbox = [_p(cx - rc), _p(cy - rc), _p(cx + rc), _p(cy + rc)]
+    step = 0.5
+    deg = 0.0
+    while deg < 360:
+        col = _sky_color(_day_weight(deg / 15 + step / 30))
+        d.pieslice(cbox, -90 + deg, -90 + deg + step + 0.6, fill=col + (255,))
+        deg += step
+    # радіальна прозорість: біля кільця — насичено, до центру — зникає
+    mask = Image.new("L", size, 0)
+    md = ImageDraw.Draw(mask)
+    n = 48
+    for k in range(n + 1):
+        rr = r - fade * k / n
+        t = 1 - k / n
+        md.ellipse([_p(cx - rr), _p(cy - rr), _p(cx + rr), _p(cy + rr)], fill=round(235 * t ** 1.6))
+    layer.putalpha(mask.filter(ImageFilter.GaussianBlur(_p(2))))
+    return layer
+
+
 def _runs(flags: list[bool]) -> list[tuple[int, int]]:
     """Відрізки підряд True серед 48 слотів."""
     runs, start = [], None
@@ -259,7 +283,7 @@ def render_dial(
     if sky == "disc":
         disc = _sky_disc(img.size, cx, cy, r_out + 78)
         img.paste(disc, (0, 0), disc)
-    else:
+    elif sky == "halo":
         halo = _sky_halo(img.size, cx, cy, r_out - 10, r_out + 30)
         img.paste(halo, (0, 0), halo)
     d = ImageDraw.Draw(img)
@@ -309,6 +333,10 @@ def render_dial(
     inner = r_in - 4
     d.ellipse([_p(cx - inner - 2), _p(cy - inner - 2), _p(cx + inner + 2), _p(cy + inner + 2)], fill=LINE_STRONG)
     d.ellipse([_p(cx - inner), _p(cy - inner), _p(cx + inner), _p(cy + inner)], fill=BG)
+    if sky == "inner":
+        glow = _sky_inner(img.size, cx, cy, inner, 64)
+        img.paste(glow, (0, 0), glow)
+        d = ImageDraw.Draw(img)
 
     # підписи годин навколо (крім тих, де стоїть плашка з точним часом)
     marks = _time_marks(segs)
