@@ -113,6 +113,18 @@ def fmt_minutes(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+def hours_word(value: float) -> str:
+    """1 година, 2–4 години, 5–20 годин, 10.5 години."""
+    if value != int(value):
+        return "години"
+    n = int(value)
+    if n % 10 == 1 and n % 100 != 11:
+        return "година"
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return "години"
+    return "годин"
+
+
 def fmt_hours(value: float) -> str:
     return f"{value:g}"
 

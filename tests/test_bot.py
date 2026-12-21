@@ -304,6 +304,22 @@ def test_fixed_queues_flow(tmp_path):
     text = [c for c in calls if isinstance(c, SendMessage)][-1].text
     assert "📍 Черга 6.1" in text and "Київщина" not in text
 
+    # повторне натискання: Telegram каже «message is not modified» — графік усе одно приходить
+    from aiogram.exceptions import TelegramBadRequest
+
+    send = FakeBot.__call__
+
+    async def not_modified(self, method, request_timeout=None):
+        if isinstance(method, EditMessageText):
+            raise TelegramBadRequest(method=method, message="Bad Request: message is not modified: ...")
+        return await send(self, method, request_timeout)
+
+    calls.clear()
+    FakeBot.__call__ = not_modified
+    run(b.dp.feed_update(fb, press("g:kyiv-region:GPV6.1")))
+    FakeBot.__call__ = send
+    assert [type(c).__name__ for c in calls if isinstance(c, (SendPhoto, SendMessage))][:2] == ["SendPhoto", "SendMessage"]
+
     calls.clear()
     run(b.dp.feed_update(fb, press("g:kyiv-region:GPV1.1")))  # не дозволена черга
     assert any(isinstance(c, AnswerCallbackQuery) and c.show_alert for c in calls)
@@ -501,3 +517,11 @@ def test_restart_with_new_version_sends_nothing(bot, monkeypatch):
     run(b2.check_all())
     assert [m if m == "photo" else "text" for _, m in b2.fake.sent] == ["photo", "text"]
     assert calls and calls[-1]["old_slots"] == old
+
+
+def test_hours_word():
+    from lightoff.schedule import hours_word
+
+    got = {v: hours_word(v) for v in (0, 1, 2, 4, 5, 11, 12, 14, 21, 22, 24, 10.5)}
+    assert got == {0: "годин", 1: "година", 2: "години", 4: "години", 5: "годин", 11: "годин", 12: "годин",
+                   14: "годин", 21: "година", 22: "години", 24: "години", 10.5: "години"}

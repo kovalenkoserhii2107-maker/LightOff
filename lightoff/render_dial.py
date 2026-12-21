@@ -16,7 +16,7 @@ from .render import (
     BG, BLOCK, BLOCK_BAR, GRID_BG, INK, LINE, LINE_STRONG, MUTED, PILL, PILL_TEXT, SUB, draw_icon, font,
 )
 from .sun import DEFAULT_COORDS, day_weight_fn
-from .schedule import DAYS_UA, MONTHS_UA_GEN, OFF, ON, fmt_hours, fmt_minutes, slots_to_intervals, total_hours
+from .schedule import DAYS_UA, MONTHS_UA_GEN, OFF, ON, fmt_hours, fmt_minutes, hours_word, slots_to_intervals, total_hours
 
 # Підсвічування дня/ночі: кольори неба; межі — за реальним сходом/заходом сонця (lightoff/sun.py)
 SKY_DAY = (255, 196, 64)
@@ -366,7 +366,7 @@ def render_dial(
     if intervals:
         _text(d, (cx, cy - 98), "без світла", _f("bold", 32), SUB, anchor="mm")
         _text(d, (cx, cy), fmt_hours(off), _f("black", 140), INK, anchor="mm")
-        _text(d, (cx, cy + 90), "годин", _f("bold", 32), SUB, anchor="mm")
+        _text(d, (cx, cy + 90), hours_word(off), _f("bold", 32), SUB, anchor="mm")
     else:
         _text(d, (cx, cy - 26), "Світло", _f("black", 68), GOOD, anchor="mm")
         _text(d, (cx, cy + 44), "весь день", _f("black", 52), INK, anchor="mm")

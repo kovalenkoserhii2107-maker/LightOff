@@ -40,7 +40,7 @@ log = logging.getLogger("lightoff")
 _RAW_GITHUB = re.compile(r"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+?)(?:\?.*)?$")
 
 # Збільшуйте, коли змінюється вигляд картинки, — щоб не надсилати старі закешовані фото
-RENDER_VERSION = 3
+RENDER_VERSION = 4
 
 BTN_NOW = "📅 Графік"
 BTN_ADD = "➕ Додати чергу"
@@ -72,6 +72,16 @@ class Notification:
     day: date
     slots: str
     old_slots: str | None
+
+
+async def _edit(cb: CallbackQuery, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
+    """Змінює повідомлення з кнопками. Повторне натискання тієї ж кнопки дає той самий текст —
+    Telegram відповідає помилкою «message is not modified», і це не привід переривати обробку."""
+    try:
+        await cb.message.edit_text(text, reply_markup=reply_markup)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
 
 
 class LightOffBot:
@@ -609,7 +619,7 @@ class LightOffBot:
 
         @dp.callback_query(F.data == "back")
         async def back(cb: CallbackQuery) -> None:
-            await cb.message.edit_text("Оберіть регіон:", reply_markup=self.regions_kb())
+            await _edit(cb, "Оберіть регіон:", reply_markup=self.regions_kb())
             await cb.answer()
 
         @dp.callback_query(F.data.startswith("r:"))
@@ -619,7 +629,8 @@ class LightOffBot:
             if data is None or not data.groups():
                 await cb.answer("Не вдалося отримати список черг, спробуйте пізніше", show_alert=True)
                 return
-            await cb.message.edit_text(
+            await _edit(
+                cb,
                 f"<b>{self.region_name(region)}</b>\nОберіть номер черги:",
                 reply_markup=self.queues_kb(region, data.groups()),
             )
@@ -632,7 +643,8 @@ class LightOffBot:
             if data is None:
                 await cb.answer("Не вдалося отримати дані", show_alert=True)
                 return
-            await cb.message.edit_text(
+            await _edit(
+                cb,
                 f"<b>{self.region_name(region)}</b> · черга {major}\nОберіть підчергу:",
                 reply_markup=self.subqueues_kb(region, data, major),
             )
@@ -645,7 +657,8 @@ class LightOffBot:
             data = await self.get_data(region)
             name = data.group_name(group) if data else group
             added = self.storage.subscribe(chat_id, region, group)
-            await cb.message.edit_text(
+            await _edit(
+                cb,
                 f"✅ {'Підписка оформлена' if added else 'Ви вже підписані'}: "
                 f"<b>{self.region_name(region)} · {name}</b>\n\n"
                 "Надсилатиму графік на завтра, щойно він з’явиться, і всі зміни."
@@ -658,7 +671,7 @@ class LightOffBot:
             _, region, group = cb.data.split(":", 2)
             self.storage.unsubscribe(cb.message.chat.id, region, group)
             text, kb = await self.my_text_kb(cb.message.chat.id)
-            await cb.message.edit_text(text, reply_markup=kb)
+            await _edit(cb, text, reply_markup=kb)
             await cb.answer("Відписано")
 
     def _register_fixed(self) -> None:
@@ -714,7 +727,8 @@ class LightOffBot:
             chat_id = cb.message.chat.id
             added = self.storage.subscribe(chat_id, region, group)
             await cb.answer("Підписано" if added else "Ви вже підписані")
-            await cb.message.edit_text(
+            await _edit(
+                cb,
                 f"✅ {'Підписка оформлена' if added else 'Ви вже підписані'}: <b>{self.group_label(region, group)}</b>\n\n"
                 "Надсилатиму графік на завтра, щойно він з’явиться, і всі зміни.\n"
                 "Можна підписатися ще на одну чергу 👇",
@@ -725,7 +739,7 @@ class LightOffBot:
         @dp.callback_query(F.data.regexp(r"^(r|q):") | (F.data == "back"))
         async def f_old_buttons(cb: CallbackQuery) -> None:
             await self.ensure_fixed_data()
-            await cb.message.edit_text("Оберіть свою чергу:", reply_markup=self.fixed_kb(cb.message.chat.id))
+            await _edit(cb, "Оберіть свою чергу:", reply_markup=self.fixed_kb(cb.message.chat.id))
             await cb.answer()
 
     # ================================================================ запуск

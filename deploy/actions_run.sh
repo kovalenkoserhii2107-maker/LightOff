@@ -100,6 +100,8 @@ while [ "$STOP" = 0 ]; do
   while kill -0 "$BOT_PID" 2>/dev/null; do
     for _ in $(seq 60); do
       kill -0 "$BOT_PID" 2>/dev/null || break
+      # під час зупинки чекаємо коротко: після Cancel GitHub дає лише ~10 с, а треба ще зберегти стан
+      if [ "$STOP" = 1 ]; then sleep 1; continue; fi
       sleep 10 &
       wait $! 2>/dev/null   # wait переривається сигналом одразу, а sleep — ні
       [ "$STOP" = 1 ] && break
