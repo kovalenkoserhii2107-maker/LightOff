@@ -77,12 +77,15 @@ def test_text_and_image():
 class FakeTelegram:
     def __init__(self):
         self.sent = []
+        self.silent = []
 
     async def send_photo(self, chat_id, photo, **kw):
+        self.silent.append((chat_id, bool(kw.get("disable_notification"))))
         self.sent.append((chat_id, "photo"))
         return SimpleNamespace(photo=[SimpleNamespace(file_id=f"FILE{len(self.sent)}")])
 
     async def send_message(self, chat_id, text, **kw):
+        self.silent.append((chat_id, bool(kw.get("disable_notification"))))
         self.sent.append((chat_id, text))
         return SimpleNamespace()
 
@@ -447,7 +450,7 @@ def test_welcome_new_and_returning(tmp_path):
     b, fb, calls, message, press = _fixed_bot(tmp_path, [("kyiv-region", "*")])
     run(b.dp.feed_update(fb, message("/start")))
     first = [c for c in calls if isinstance(c, SendMessage)][0].text
-    assert "Як почати" in first and "Графік на завтра" in first and "5 хвилин" in first
+    assert "Як почати" in first and "Графік на завтра" in first and "щохвилини" in first and "/night" in first
     assert len(first) < 4096
     for tag in ("b",):  # HTML-теги збалансовані
         assert len(re.findall(f"<{tag}>", first)) == len(re.findall(f"</{tag}>", first))
@@ -525,3 +528,73 @@ def test_hours_word():
     got = {v: hours_word(v) for v in (0, 1, 2, 4, 5, 11, 12, 14, 21, 22, 24, 10.5)}
     assert got == {0: "годин", 1: "година", 2: "години", 4: "години", 5: "годин", 11: "годин", 12: "годин",
                    14: "годин", 21: "година", 22: "години", 24: "години", 10.5: "години"}
+
+
+def test_night_messages_are_silent(bot):
+    noon = bot.now()
+    bot.storage.subscribe(111, "kyiv-region", "GPV1.1")
+    bot.storage.subscribe(222, "kyiv-region", "GPV1.1")
+    bot.storage.set_night_sound(222, True)  # сам увімкнув звук
+    run(bot.check_all())
+    data = bot.raw["fact"]["data"]
+    day = data[next(iter(data))]
+
+    # (година, хвилина) -> чи тихо для 111; межі: 00:00 тихо, 06:00 вже зі звуком
+    for k, (h, m, quiet) in enumerate([(0, 0, True), (5, 59, True), (6, 0, False), (12, 0, False), (23, 59, False)]):
+        bot.now = lambda h=h, m=m: noon.replace(hour=h, minute=m)
+        day["GPV1.1"] = hours(off=(k + 1, k + 2))
+        bot.fake.silent.clear()
+        run(bot.check_all())
+        assert sorted(bot.fake.silent) == [(111, quiet), (111, quiet), (222, False), (222, False)], (h, m)
+
+    # відповідь на дію користувача — завжди звичайна, адмінська розсилка — теж тиха
+    bot.now = lambda: noon.replace(hour=3)
+    bot.fake.silent.clear()
+    run(bot.send_current(111, "kyiv-region", "GPV1.1"))
+    assert bot.fake.silent == [(111, False), (111, False)]
+    bot.fake.silent.clear()
+    run(bot.broadcast_text("привіт"))
+    run(bot.broadcast_current("вступ"))
+    assert (111, False) not in bot.fake.silent and (222, True) not in bot.fake.silent
+
+
+def test_night_toggle_buttons(tmp_path):
+    from aiogram.methods import EditMessageText, SendMessage
+
+    b, fb, calls, message, press = _fixed_bot(tmp_path, [("kyiv-region", "*")])
+    b.storage.subscribe(9, "kyiv-region", "GPV3.1")
+
+    def buttons(m):
+        return {btn.text: btn.callback_data for row in m.reply_markup.inline_keyboard for btn in row}
+
+    for command, screen in (("/night", "night"), ("/my", "my")):
+        calls.clear()
+        run(b.dp.feed_update(fb, message(command)))
+        sent = [c for c in calls if isinstance(c, SendMessage)][-1]
+        assert "без звуку" in sent.text and buttons(sent)["🔔 Увімкнути звук уночі"] == f"n:{screen}:1"
+        run(b.dp.feed_update(fb, press(f"n:{screen}:1")))
+        edit = [c for c in calls if isinstance(c, EditMessageText)][-1]
+        assert b.storage.night_sound(9) and "зі звуком" in edit.text
+        assert buttons(edit)["🌙 Вимкнути звук уночі"] == f"n:{screen}:0"
+        run(b.dp.feed_update(fb, press(f"n:{screen}:0")))
+        assert not b.storage.night_sound(9)
+    assert b.storage.user_subscriptions(9) == [("kyiv-region", "GPV3.1")]
+
+
+def test_night_sound_column_added_to_old_db(tmp_path):
+    import sqlite3
+
+    from lightoff.storage import Storage
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE users (chat_id INTEGER PRIMARY KEY, kind TEXT, username TEXT, name TEXT, "
+               "first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0)")
+    db.execute("INSERT INTO users VALUES (7, 'private', NULL, 'Оля', 1, 2, 0)")
+    db.commit()
+    db.close()
+    st = Storage(path)
+    assert not st.night_sound(7) and [r[0] for r in st.users_list()] == [7]
+    st.set_night_sound(7, True)
+    st.touch_user(7, "private", None, "Оля")
+    assert st.night_sound(7) and Storage(path).night_sound(7)

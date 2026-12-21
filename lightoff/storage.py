@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS users (
     name       TEXT,             -- ім'я та прізвище або назва групи
     first_seen INTEGER NOT NULL,
     last_seen  INTEGER NOT NULL,
-    blocked    INTEGER NOT NULL DEFAULT 0
+    blocked    INTEGER NOT NULL DEFAULT 0,
+    night_sound INTEGER NOT NULL DEFAULT 0  -- 1: нічні розсилки зі звуком
 );
 CREATE TABLE IF NOT EXISTS admins (
     user_id INTEGER PRIMARY KEY
@@ -56,6 +57,8 @@ class Storage:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path))
         self.db.executescript(SCHEMA)
+        if "night_sound" not in {r[1] for r in self.db.execute("PRAGMA table_info(users)")}:  # стара база
+            self.db.execute("ALTER TABLE users ADD COLUMN night_sound INTEGER NOT NULL DEFAULT 0")
         # підписники, що з'явилися до появи таблиці users
         self.db.execute(
             "INSERT OR IGNORE INTO users(chat_id, first_seen, last_seen) "
@@ -118,6 +121,19 @@ class Storage:
             "UPDATE users SET kind=COALESCE(?, kind), username=COALESCE(?, username), name=COALESCE(?, name) "
             "WHERE chat_id=?",
             (kind, username, name, chat_id),
+        )
+        self.db.commit()
+
+    def night_sound(self, chat_id: int) -> bool:
+        row = self.db.execute("SELECT night_sound FROM users WHERE chat_id=?", (chat_id,)).fetchone()
+        return bool(row and row[0])
+
+    def set_night_sound(self, chat_id: int, on: bool) -> None:
+        now = int(time.time())
+        self.db.execute(
+            "INSERT INTO users(chat_id, first_seen, last_seen, night_sound) VALUES (?,?,?,?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET night_sound=excluded.night_sound",
+            (chat_id, now, now, int(on)),
         )
         self.db.commit()
 

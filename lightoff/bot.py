@@ -29,7 +29,9 @@ from aiogram.types import (
 
 from .config import REGION_NAMES, Config
 from .branding import apply_branding, area_genitive
-from .messages import ADMIN_HELP, CHANGED, CURRENT, NEW, help_text, schedule_text, welcome_text
+from .messages import (
+    ADMIN_HELP, CHANGED, CURRENT, NEW, help_text, night_status, schedule_text, welcome_text,
+)
 from .render import render_schedule
 from .render_dial import render_dial
 from .sun import DEFAULT_COORDS, REGION_COORDS
@@ -41,6 +43,8 @@ _RAW_GITHUB = re.compile(r"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/
 
 # Збільшуйте, коли змінюється вигляд картинки, — щоб не надсилати старі закешовані фото
 RENDER_VERSION = 4
+# Години (за Києвом), коли розсилки приходять без звуку, якщо користувач не ввімкнув його сам
+QUIET_HOURS = range(0, 6)
 
 BTN_NOW = "📅 Графік"
 BTN_ADD = "➕ Додати чергу"
@@ -272,6 +276,10 @@ class LightOffBot:
             await asyncio.sleep(0.07)  # ліміти Telegram (~30 повідомлень/с)
 
     # ============================================================ відправка
+    def is_quiet(self, chat_id: int) -> bool:
+        """Чи надсилати розсилку цьому чату зараз без звуку."""
+        return self.now().hour in QUIET_HOURS and not self.storage.night_sound(chat_id)
+
     async def _call(self, chat_id: int, coro_factory):
         """Виклик Bot API з повтором при флуд-контролі і відпискою заблокованих чатів."""
         for _ in range(4):
@@ -296,8 +304,10 @@ class LightOffBot:
 
     async def send_schedule(
         self, chat_id: int, region: str, group: str, day: date, slots: str, updated_raw: str | None,
-        *, kind: str, old_slots: str | None = None,
+        *, kind: str, old_slots: str | None = None, mass: bool = True,
     ) -> None:
+        """mass — це розсилка (вночі без звуку), а не відповідь на дію користувача."""
+        silent = mass and self.is_quiet(chat_id)
         data = self.cache.get(region)
         group_name = data.group_name(group) if data else group
         updated = short_update(updated_raw)
@@ -320,7 +330,7 @@ class LightOffBot:
                 png = await asyncio.to_thread(render_schedule, day, group_name, slots, updated, self.region_name(region))
             photo = BufferedInputFile(png, filename=f"{group}_{day.isoformat()}.png")
 
-        msg = await self._call(chat_id, lambda: self.bot.send_photo(chat_id, photo))
+        msg = await self._call(chat_id, lambda: self.bot.send_photo(chat_id, photo, disable_notification=silent))
         if msg is None:
             return
         if not file_id and msg.photo:
@@ -332,26 +342,30 @@ class LightOffBot:
             group_name=group_name, slots=slots, updated=updated, old_slots=old_slots,
         )
         kb = self.kb(chat_id)
-        await self._call(chat_id, lambda: self.bot.send_message(chat_id, text, reply_markup=kb))
+        await self._call(chat_id, lambda: self.bot.send_message(
+            chat_id, text, reply_markup=kb, disable_notification=silent))
 
-    async def send_current(self, chat_id: int, region: str, group: str) -> bool:
+    async def send_current(self, chat_id: int, region: str, group: str, *, mass: bool = False) -> bool:
         data = await self.get_data(region)
         if data is None:
             await self._call(chat_id, lambda: self.bot.send_message(
-                chat_id, "😔 Не вдалося отримати дані з сайту ДТЕК. Спробуйте трохи пізніше."))
+                chat_id, "😔 Не вдалося отримати дані з сайту ДТЕК. Спробуйте трохи пізніше.",
+                disable_notification=mass and self.is_quiet(chat_id)))
             return False
         today = self.now().date()
         sent = False
         for day in sorted(data.days):
             if day < today or group not in data.days[day]:
                 continue
-            await self.send_schedule(chat_id, region, group, day, data.days[day][group], data.updated, kind=CURRENT)
+            await self.send_schedule(
+                chat_id, region, group, day, data.days[day][group], data.updated, kind=CURRENT, mass=mass)
             sent = True
         if not sent:
             place = " · ".join(x for x in (self.place_label(region), data.group_name(group)) if x)
             text = (f"ℹ️ Для {place} графіка поки немає. "
                     "Щойно він з’явиться — я надішлю.")
-            await self._call(chat_id, lambda: self.bot.send_message(chat_id, text))
+            await self._call(chat_id, lambda: self.bot.send_message(
+                chat_id, text, disable_notification=mass and self.is_quiet(chat_id)))
         return sent
 
     # ============================================================ розсилки
@@ -362,10 +376,11 @@ class LightOffBot:
             by_chat.setdefault(chat_id, []).append((region, group))
         for chat_id, subs in by_chat.items():
             if intro:
-                if await self._call(chat_id, lambda: self.bot.send_message(chat_id, intro)) is None:
+                if await self._call(chat_id, lambda: self.bot.send_message(
+                        chat_id, intro, disable_notification=self.is_quiet(chat_id))) is None:
                     continue
             for region, group in subs:
-                await self.send_current(chat_id, region, group)
+                await self.send_current(chat_id, region, group, mass=True)
                 await asyncio.sleep(0.1)
         return len(by_chat)
 
@@ -373,7 +388,8 @@ class LightOffBot:
         ok = 0
         ids = self.storage.active_user_ids()
         for chat_id in ids:
-            if await self._call(chat_id, lambda: self.bot.send_message(chat_id, text, reply_markup=MAIN_KB)):
+            if await self._call(chat_id, lambda: self.bot.send_message(
+                    chat_id, text, reply_markup=MAIN_KB, disable_notification=self.is_quiet(chat_id))):
                 ok += 1
             await asyncio.sleep(0.07)
         return ok, len(ids)
@@ -420,7 +436,8 @@ class LightOffBot:
             if not self.storage.user_subscriptions(chat_id):
                 text = f"ℹ️ Бот тепер надсилає графіки {what}. Оберіть свою чергу:"
                 kb = self.fixed_kb(chat_id)
-                await self._call(chat_id, lambda: self.bot.send_message(chat_id, text, reply_markup=kb))
+                await self._call(chat_id, lambda: self.bot.send_message(
+                    chat_id, text, reply_markup=kb, disable_notification=self.is_quiet(chat_id)))
                 await asyncio.sleep(0.1)
 
     def is_admin(self, user_id: int | None) -> bool:
@@ -472,6 +489,19 @@ class LightOffBot:
         rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"r:{region}")])
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
+    def night_button(self, chat_id: int, screen: str) -> InlineKeyboardButton:
+        """Перемикач звуку вночі; у кнопці — бажаний стан, тож подвійне натискання нічого не ламає."""
+        on = self.storage.night_sound(chat_id)
+        return InlineKeyboardButton(
+            text="🌙 Вимкнути звук уночі" if on else "🔔 Увімкнути звук уночі",
+            callback_data=f"n:{screen}:{0 if on else 1}",
+        )
+
+    def night_text_kb(self, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
+        text = night_status(self.storage.night_sound(chat_id)) + \
+            "\nСтосується нових графіків і змін; удень усе приходить як завжди."
+        return text, InlineKeyboardMarkup(inline_keyboard=[[self.night_button(chat_id, "night")]])
+
     async def my_text_kb(self, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
         subs = self.storage.user_subscriptions(chat_id)
         rows = []
@@ -485,6 +515,8 @@ class LightOffBot:
                 lines.append(f"• {name}")
                 rows.append([InlineKeyboardButton(text=f"❌ {name}", callback_data=f"u:{region}:{group}")])
             lines.append("\nНатисніть на чергу, щоб відписатися.")
+            lines.append("\n" + night_status(self.storage.night_sound(chat_id)))
+            rows.append([self.night_button(chat_id, "my")])
             text = "\n".join(lines)
         rows.append([InlineKeyboardButton(text=BTN_ADD, callback_data="back")])
         return text, InlineKeyboardMarkup(inline_keyboard=rows)
@@ -534,6 +566,20 @@ class LightOffBot:
         async def my(message: Message) -> None:
             text, kb = await self.my_text_kb(message.chat.id)
             await message.answer(text, reply_markup=kb)
+
+        @dp.message(Command("night"))
+        async def night(message: Message) -> None:
+            text, kb = self.night_text_kb(message.chat.id)
+            await message.answer(text, reply_markup=kb)
+
+        @dp.callback_query(F.data.regexp(r"^n:(my|night):[01]$"))
+        async def toggle_night(cb: CallbackQuery) -> None:
+            _, screen, value = cb.data.split(":")
+            chat_id = cb.message.chat.id
+            self.storage.set_night_sound(chat_id, value == "1")
+            text, kb = await self.my_text_kb(chat_id) if screen == "my" else self.night_text_kb(chat_id)
+            await _edit(cb, text, reply_markup=kb)
+            await cb.answer("Звук уночі ввімкнено" if value == "1" else "Уночі — без звуку")
 
         @dp.message(Command("stop"))
         async def stop(message: Message) -> None:
@@ -749,6 +795,7 @@ class LightOffBot:
                 BotCommand(command="start", description="Обрати чергу"),
                 BotCommand(command="now", description="Графік на сьогодні і завтра"),
                 BotCommand(command="my", description="Мої черги / відписатися"),
+                BotCommand(command="night", description="Звук уночі"),
                 BotCommand(command="stop", description="Відписатися від усього"),
                 BotCommand(command="help", description="Допомога"),
             ]
@@ -758,6 +805,7 @@ class LightOffBot:
             BotCommand(command="start", description="Підписатися на чергу"),
             BotCommand(command="now", description="Графік на сьогодні і завтра"),
             BotCommand(command="my", description="Мої черги / відписатися"),
+            BotCommand(command="night", description="Звук уночі"),
             BotCommand(command="stop", description="Відписатися від усього"),
             BotCommand(command="help", description="Допомога"),
         ])
