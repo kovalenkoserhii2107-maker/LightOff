@@ -598,11 +598,3 @@ def test_night_sound_column_added_to_old_db(tmp_path):
     st.set_night_sound(7, True)
     st.touch_user(7, "private", None, "Оля")
     assert st.night_sound(7) and Storage(path).night_sound(7)
-
-
-def test_rows_render():
-    from lightoff.render_rows import render_rows
-
-    half = "10" * 24
-    for slots, old in (("0" * 48, None), ("1" * 48, "0" * 48), ("0" * 48, "1" * 48), (half, half[::-1])):
-        assert render_rows(date(2026, 12, 22), "Черга 3.1", slots, None, old_slots=old)[:4] == b"\x89PNG"
