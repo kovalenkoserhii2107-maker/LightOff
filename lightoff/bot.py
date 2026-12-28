@@ -221,10 +221,17 @@ class LightOffBot:
         for day in sorted(data.days):
             if day < today:
                 continue
+            # Майбутній день без жодного відключення в усіх черг — ще не опублікований графік.
+            # Якщо відключень справді немає, повідомимо, коли цей день настане.
+            unpublished = day > today and not self.storage.day_has_outages(region, day)
+            if unpublished and data.is_blank(day):
+                continue
             for group, slots in data.days[day].items():
                 old = self.storage.get_slots(region, group, day)
                 if old == slots:
                     continue
+                if unpublished:  # збережено лише порожню заготовку — це перший графік, а не зміни
+                    old = None
                 self.storage.save_slots(region, group, day, slots, data.updated)
                 if not first_run:
                     result.append(Notification(NEW if old is None else CHANGED, region, group, day, slots, old))
@@ -355,7 +362,7 @@ class LightOffBot:
         today = self.now().date()
         sent = False
         for day in sorted(data.days):
-            if day < today or group not in data.days[day]:
+            if day < today or group not in data.days[day] or (day > today and data.is_blank(day)):
                 continue
             await self.send_schedule(
                 chat_id, region, group, day, data.days[day][group], data.updated, kind=CURRENT, mass=mass)

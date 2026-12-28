@@ -213,6 +213,13 @@ class Storage:
         ).fetchone()
         return row[0] if row else None
 
+    def day_has_outages(self, region: str, day: date) -> bool:
+        """Чи є серед збережених графіків цього дня хоч одне відключення."""
+        return self.db.execute(
+            "SELECT 1 FROM schedules WHERE region=? AND day=? AND instr(slots, '1') > 0 LIMIT 1",
+            (region, day.isoformat()),
+        ).fetchone() is not None
+
     def save_slots(self, region: str, grp: str, day: date, slots: str, updated: str | None) -> None:
         self.db.execute(
             "INSERT INTO schedules(region, grp, day, slots, updated, seen_at) VALUES (?,?,?,?,?,?) "

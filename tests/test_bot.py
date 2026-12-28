@@ -598,3 +598,63 @@ def test_night_sound_column_added_to_old_db(tmp_path):
     st.set_night_sound(7, True)
     st.touch_user(7, "private", None, "Оля")
     assert st.night_sound(7) and Storage(path).night_sound(7)
+
+
+def test_blank_tomorrow_is_not_a_schedule(bot):
+    """ДТЕК заводить завтрашній день порожнім до публікації: не розсилаємо його і не звемо перший графік змінами."""
+    for chat, group in ((111, "GPV1.1"), (222, "GPV2.1")):
+        bot.storage.subscribe(chat, "kyiv-region", group)
+    run(bot.check_all())
+    data = bot.raw["fact"]["data"]
+    today_ts = next(iter(data))
+    tomorrow_ts = str(int(today_ts) + 86400)
+    data[tomorrow_ts] = {g: hours(off=()) for g in data[today_ts]}
+    run(bot.check_all())
+    assert bot.fake.sent == []
+    run(bot.send_current(111, "kyiv-region", "GPV1.1"))  # кнопка «Графік» теж не показує заготовку
+    assert not any("завтра" in m for _, m in bot.fake.sent)
+
+    bot.fake.sent.clear()
+    data[tomorrow_ts]["GPV1.1"] = hours(off=(11, 12, 13, 14))
+    run(bot.check_all())
+    texts = {c: m for c, m in bot.fake.sent if m != "photo"}
+    assert "Графік на завтра" in texts[111] and "Зміни" not in texts[111] and "Було" not in texts[111]
+    assert "Відключень не заплановано" in texts[222]  # графік є, у цієї черги відключень немає
+
+    bot.fake.sent.clear()  # далі — справжні зміни
+    data[tomorrow_ts]["GPV1.1"] = hours(off=(11, 12))
+    run(bot.check_all())
+    assert "Зміни в графіку на завтра" in bot.fake.sent[1][1] and {c for c, _ in bot.fake.sent} == {111}
+
+
+def test_blank_day_saved_by_old_version(bot):
+    """Заготовка, яку вже зберегла стара версія, теж не перетворює перший графік на «Зміни»."""
+    bot.storage.subscribe(111, "kyiv-region", "GPV1.1")
+    run(bot.check_all())
+    data = bot.raw["fact"]["data"]
+    today_ts = next(iter(data))
+    tomorrow_ts = str(int(today_ts) + 86400)
+    tomorrow = bot.now().date() + timedelta(days=1)
+    for g in data[today_ts]:
+        bot.storage.save_slots("kyiv-region", g, tomorrow, "0" * 48, None)
+    data[tomorrow_ts] = {g: hours(off=()) for g in data[today_ts]}
+    data[tomorrow_ts]["GPV1.1"] = hours(off=(11, 12))
+    run(bot.check_all())
+    assert "Графік на завтра" in bot.fake.sent[1][1] and "Було" not in bot.fake.sent[1][1]
+
+
+def test_day_without_outages_is_announced_when_it_comes(bot):
+    bot.storage.subscribe(111, "kyiv-region", "GPV1.1")
+    run(bot.check_all())
+    data = bot.raw["fact"]["data"]
+    today_ts = next(iter(data))
+    data[str(int(today_ts) + 86400)] = {g: hours(off=()) for g in data[today_ts]}
+    run(bot.check_all())
+    assert bot.fake.sent == []
+    midnight = bot.now() + timedelta(hours=12, minutes=5)
+    bot.now = lambda: midnight
+    run(bot.check_all())
+    assert "Графік на сьогодні" in bot.fake.sent[1][1] and "Відключень не заплановано" in bot.fake.sent[1][1]
+    bot.fake.sent.clear()
+    run(bot.check_all())
+    assert bot.fake.sent == []

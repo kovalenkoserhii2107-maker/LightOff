@@ -61,6 +61,11 @@ class RegionData:
     updated: str | None  # "11.12.2026 08:15" (як на сайті ДТЕК)
     content_hash: str | None = None
 
+    def is_blank(self, day: date) -> bool:
+        """У жодної черги немає відключень. Для завтрашнього дня це заготовка: ДТЕК заводить його
+        порожнім ще до публікації графіка."""
+        return not any(OFF in slots for slots in self.days.get(day, {}).values())
+
     def groups(self) -> list[str]:
         found: set[str] = set()
         for groups in self.days.values():
